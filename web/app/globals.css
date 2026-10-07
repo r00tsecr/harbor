@@ -1,0 +1,234 @@
+:root {
+  color: #1c2430;
+  background: #d7e0e8;
+  font-family: "Segoe UI", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  min-height: 100vh;
+  background: #d7e0e8;
+}
+
+button, input {
+  font: inherit;
+}
+
+button {
+  background: #1f2a33;
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+button.ghost, a.ghost {
+  background: #fff;
+  color: #1f2a33;
+  border: 1px solid #c5ced6;
+  text-decoration: none;
+}
+
+a.ghost {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input:not([type]) {
+  width: 100%;
+  border: 1px solid #c5ced6;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+  color: inherit;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.login-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+  background:
+    radial-gradient(circle at 18% 18%, #eef3f7 0%, transparent 42%),
+    #d7e0e8;
+}
+
+.login-card {
+  width: min(420px, 100%);
+  background: #fff;
+  border-radius: 16px;
+  padding: 40px 36px;
+  box-shadow: 0 16px 40px rgba(31, 42, 51, 0.12);
+}
+
+.login-card h1 {
+  margin: 8px 0 8px;
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.eyebrow {
+  margin: 0;
+  color: #5c6b7a;
+  letter-spacing: 0.08em;
+  font-size: 12px;
+}
+
+.sub {
+  margin: 0 0 24px;
+  color: #5c6b7a;
+}
+
+.login-card form, .login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login-card button {
+  margin-top: 8px;
+  padding: 12px 14px;
+}
+
+.error, .banner.bad {
+  color: #9b2335;
+  margin: 0;
+}
+
+.banner.ok { color: #1d6b3a; margin: 0; }
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 24px;
+  background: #1f2a33;
+  color: #fff;
+}
+
+.topbar h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.topbar button {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+}
+
+.page {
+  width: min(1180px, calc(100% - 32px));
+  margin: 24px auto 48px;
+}
+
+.panel {
+  background: #fff;
+  border: 1px solid #e1e6eb;
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 16px;
+}
+
+.panel h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.search-row, .inline {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.search-row input { flex: 1; }
+
+.table-wrap { overflow-x: auto; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+th, td {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e1e6eb;
+  white-space: nowrap;
+}
+
+th { background: #f7f9fb; font-weight: 600; }
+
+.tag-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.tag-line button, .tag-line a {
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.sources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.source {
+  border: 1px solid #e1e6eb;
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.source h3 { margin: 0; font-size: 15px; }
+
+.checks { list-style: none; padding: 0; margin: 0; }
+.checks li { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; }
+.checks input { width: auto; margin-top: 4px; }
+
+dl { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; margin: 0; }
+dt { color: #5c6b7a; }
+dd { margin: 0; overflow-wrap: anywhere; }
+
+.empty { color: #5c6b7a; margin: 0; }
+
+@media (max-width: 800px) {
+  .login-card { padding: 28px 20px; }
+  .sources { grid-template-columns: 1fr; }
+  .search-row, .inline { flex-direction: column; align-items: stretch; }
+  .page { width: min(100% - 20px, 1180px); }
+}

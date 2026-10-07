@@ -10,7 +10,7 @@
 go run ./cmd/server
 ```
 
-默认监听 `127.0.0.1:8080`，账号由 AUTH_USER 和 AUTH_PASS 环境变量配置，数据文件 `data/assets.json`。
+默认监听 `127.0.0.1:8080`，账号由 AUTH_USER 和 AUTH_PASS 环境变量配置，数据文件 `data/assets.json`。登录状态保存在进程内存里，服务重启后需要重新登录。
 
 ```bash
 cd web
