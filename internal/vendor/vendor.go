@@ -120,7 +120,7 @@ const SurveyPageSize = 100
 
 // A FOFA survey call reads one window of fofaSurveyPageSize rows.
 // One survey uses at most fofaSurveyQueries calls, and fewer when the account reports a smaller non-negative remainder.
-const (
+var (
 	fofaSurveyPageSize = 10000
 	fofaSurveyQueries  = 200
 )
@@ -131,9 +131,10 @@ const (
 // A later page can raise that total by at most one page. A page that still fails
 // after retries is skipped. Three failed pages in a row stop the walk and return
 // the rows already read with that error. A search cursor that has expired ends the walk.
-// FOFA reads one window of fofaSurveyPageSize rows per call. A larger total is
-// split by IP prefix until each piece fits in the window, with at most
-// fofaSurveyQueries calls. matched is the platform total when the platform reports one.
+// FOFA reads one window of fofaSurveyPageSize rows per call. A larger total
+// continues with before set to the oldest lastupdatetime in that window, and
+// stops once the first call's size is covered, at most fofaSurveyQueries calls.
+// matched is that first size when the platform reports one.
 func SearchSurvey(ctx context.Context, client *http.Client, bases Bases, source string, creds Creds, query string) ([]Hit, int, error) {
 	if client == nil {
 		client = http.DefaultClient
@@ -360,6 +361,11 @@ func searchShodanPage(ctx context.Context, client *http.Client, base, key, query
 }
 
 func searchFOFAPage(ctx context.Context, client *http.Client, base string, creds Creds, query string, page, size int) ([]Hit, int, int, error) {
+	hits, raw, total, _, err := fetchFOFASurvey(ctx, client, base, creds, query, page, size)
+	return hits, raw, total, err
+}
+
+func fetchFOFASurvey(ctx context.Context, client *http.Client, base string, creds Creds, query string, page, size int) ([]Hit, int, int, string, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -368,13 +374,13 @@ func searchFOFAPage(ctx context.Context, client *http.Client, base string, creds
 	}
 	u, err := url.Parse(strings.TrimRight(base, "/") + "/api/v1/search/all")
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, "", err
 	}
 	q := u.Query()
 	q.Set("email", strings.TrimSpace(creds.Email))
 	q.Set("key", creds.APIKey)
 	q.Set("qbase64", base64.URLEncoding.EncodeToString([]byte(query)))
-	q.Set("fields", "host,ip,domain,title")
+	q.Set("fields", fofaSurveyFields)
 	q.Set("size", strconv.Itoa(size))
 	q.Set("page", strconv.Itoa(page))
 	u.RawQuery = q.Encode()
@@ -385,14 +391,14 @@ func searchFOFAPage(ctx context.Context, client *http.Client, base string, creds
 		Results [][]string `json:"results"`
 	}
 	if err := getVendor(ctx, client, u.String(), &parsed); err != nil {
-		return nil, 0, 0, fmt.Errorf("FOFA: %w", err)
+		return nil, 0, 0, "", fmt.Errorf("FOFA: %w", err)
 	}
 	if fofaFailed(parsed.Error) {
 		msg := strings.TrimSpace(parsed.Errmsg)
 		if msg == "" {
 			msg = "请求被拒绝"
 		}
-		return nil, 0, 0, fmt.Errorf("FOFA: %s", msg)
+		return nil, 0, 0, "", fmt.Errorf("FOFA: %s", msg)
 	}
 	hits := make([]Hit, 0, len(parsed.Results))
 	for _, row := range parsed.Results {
@@ -413,7 +419,28 @@ func searchFOFAPage(ctx context.Context, client *http.Client, base string, creds
 			Source:    "fofa",
 		})
 	}
-	return dedupeHits(hits), len(parsed.Results), parsed.Size, nil
+	return dedupeHits(hits), len(parsed.Results), parsed.Size, oldestFOFAUpdate(parsed.Results), nil
+}
+
+// oldestFOFAUpdate is the earliest non-empty lastupdatetime in a FOFA result page.
+// The field is the fifth survey column. Rows without a parseable time are ignored.
+func oldestFOFAUpdate(rows [][]string) string {
+	var oldest string
+	var oldestAt time.Time
+	for _, row := range rows {
+		if len(row) < 5 {
+			continue
+		}
+		at, ok := parseFOFATime(row[4])
+		if !ok {
+			continue
+		}
+		if oldest == "" || at.Before(oldestAt) {
+			oldest = strings.TrimSpace(row[4])
+			oldestAt = at
+		}
+	}
+	return oldest
 }
 
 func fofaFailed(v any) bool {

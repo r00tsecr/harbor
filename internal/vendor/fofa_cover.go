@@ -3,7 +3,6 @@ package vendor
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -12,17 +11,17 @@ import (
 // fofaSurveyPause is the gap between FOFA survey calls.
 var fofaSurveyPause = 3200 * time.Millisecond
 
-type fofaNode struct {
-	query  string
-	prefix *net.IPNet
-}
+const fofaSurveyFields = "host,ip,domain,title,lastupdatetime"
 
 // searchFOFACovered reads a FOFA query one window at a time.
-// Each call asks for fofaSurveyPageSize rows on page 1. A query whose reported
-// total is larger is split by IP prefix until each piece fits in that window.
+// Each call keeps one page of at most fofaSurveyPageSize rows. That page is one
+// time window, as wide as the rows it contains. A full page continues with
+// before set to the oldest lastupdatetime in the page, until the rows read
+// cover the first call's size, a page comes back short, the cursor does not
+// move earlier, or the query budget is spent.
 // The walk stops after fofaSurveyQueries calls, or sooner when the account
-// reports a smaller non-negative remain_api_query. The returned total is the
-// unsplit query's size when FOFA reports one.
+// reports a smaller non-negative remain_api_query. A later before query can
+// report a larger size; that size does not extend the walk.
 func searchFOFACovered(ctx context.Context, client *http.Client, base string, creds Creds, query string) ([]Hit, int, error) {
 	budget := fofaSurveyQueries
 	if remain, ok := fofaRemainQueries(ctx, client, base, creds); ok && remain >= 0 && remain < budget {
@@ -31,12 +30,13 @@ func searchFOFACovered(ctx context.Context, client *http.Client, base string, cr
 	if budget == 0 {
 		return nil, 0, fmt.Errorf("FOFA: 查询次数已用完")
 	}
-	queue := []fofaNode{{query: query}}
+	query = strings.TrimSpace(query)
 	var all []Hit
 	var matched, seen int
 	var note error
-	searched := 0
-	for len(queue) > 0 {
+	before := ""
+	var cursor time.Time
+	for searched := 0; ; searched++ {
 		if err := ctx.Err(); err != nil {
 			if len(all) == 0 && matched == 0 {
 				return nil, 0, err
@@ -47,8 +47,6 @@ func searchFOFACovered(ctx context.Context, client *http.Client, base string, cr
 			note = fmt.Errorf("FOFA: 查询次数已用完")
 			break
 		}
-		node := queue[0]
-		queue = queue[1:]
 		if searched > 0 {
 			if err := waitSurvey(ctx, fofaSurveyPause); err != nil {
 				if len(all) == 0 && matched == 0 {
@@ -57,98 +55,94 @@ func searchFOFACovered(ctx context.Context, client *http.Client, base string, cr
 				return dedupeHits(all), matchedOrSeen(matched, seen), err
 			}
 		}
-		hits, raw, total, err := searchSurveyPage(ctx, client, Bases{FOFA: base}, "fofa", creds, node.query, 1)
-		searched++
+		q := query
+		if before != "" {
+			q = query + ` && before="` + before + `"`
+		}
+		want := fofaSurveyPageSize
+		if matched > seen && matched-seen < want {
+			want = matched - seen
+		}
+		hits, raw, total, oldest, err := searchFOFAWindow(ctx, client, base, creds, q, want)
 		budget--
 		if err != nil {
 			if strings.Contains(err.Error(), "已用完") || (len(all) == 0 && matched == 0) {
 				return dedupeHits(all), matchedOrSeen(matched, seen), err
 			}
 			note = err
-			continue
+			break
 		}
-		if node.prefix == nil && total > matched {
+		if before == "" && total > matched {
 			matched = total
-		}
-		if total > fofaSurveyPageSize {
-			children := splitFOFAQuery(query, node.prefix)
-			if len(children) == 0 || budget <= 0 {
-				all = append(all, hits...)
-				seen += raw
-				if budget <= 0 {
-					note = fmt.Errorf("FOFA: 查询次数已用完")
-					break
-				}
-				continue
-			}
-			queue = append(queue, children...)
-			continue
 		}
 		all = append(all, hits...)
 		seen += raw
+		if (matched > 0 && seen >= matched) || raw < want {
+			break
+		}
+		next, at, ok := fofaBeforeCursor(oldest)
+		if !ok || (before != "" && !at.Before(cursor)) {
+			break
+		}
+		cursor = at
+		before = next
 	}
 	return dedupeHits(all), matchedOrSeen(matched, seen), note
 }
 
-func splitFOFAQuery(userQuery string, prefix *net.IPNet) []fofaNode {
-	nets := splitFOFAPrefix(prefix)
-	out := make([]fofaNode, 0, len(nets))
-	for _, n := range nets {
-		cp := n
-		out = append(out, fofaNode{
-			query:  "(" + userQuery + `) && ip="` + cp.String() + `"`,
-			prefix: &cp,
-		})
+// fofaBeforeCursor returns the before value for the next window.
+// The value is the oldest lastupdatetime already read, so the next window is
+// everything older than that page. The page itself may span many hours.
+func fofaBeforeCursor(oldest string) (string, time.Time, bool) {
+	parsed, ok := parseFOFATime(oldest)
+	if !ok {
+		return "", time.Time{}, false
 	}
-	return out
+	return parsed.Format("2006-01-02 15:04:05"), parsed, true
 }
 
-// splitFOFAPrefix divides a prefix into 16 next blocks of 4 bits.
-// A nil prefix is the whole address space: sixteen IPv4 /4 blocks and sixteen IPv6 /4 blocks.
-// IPv4 division stops at /24. IPv6 division stops at /32.
-func splitFOFAPrefix(prefix *net.IPNet) []net.IPNet {
-	if prefix == nil {
-		out := make([]net.IPNet, 0, 32)
-		for i := 0; i < 16; i++ {
-			out = append(out, net.IPNet{IP: net.IPv4(byte(i<<4), 0, 0, 0).To4(), Mask: net.CIDRMask(4, 32)})
+func parseFOFATime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", raw, time.UTC)
+	if err != nil {
+		parsed, err = time.ParseInLocation("2006-01-02", raw, time.UTC)
+		if err != nil {
+			return time.Time{}, false
 		}
-		for i := 0; i < 16; i++ {
-			ip := make(net.IP, net.IPv6len)
-			ip[0] = byte(i << 4)
-			out = append(out, net.IPNet{IP: ip, Mask: net.CIDRMask(4, 128)})
-		}
-		return out
 	}
-	ones, bits := prefix.Mask.Size()
-	if ones <= 0 || ones+4 > bits {
-		return nil
-	}
-	if bits == 32 && ones >= 24 {
-		return nil
-	}
-	if bits == 128 && ones >= 32 {
-		return nil
-	}
-	base := prefix.IP
-	if v4 := base.To4(); bits == 32 && v4 != nil {
-		base = v4
-	}
-	out := make([]net.IPNet, 0, 16)
-	for child := 0; child < 16; child++ {
-		ip := make(net.IP, len(base))
-		copy(ip, base)
-		addFOFABits(ip, ones, child)
-		out = append(out, net.IPNet{IP: ip, Mask: net.CIDRMask(ones+4, bits)})
-	}
-	return out
+	return parsed, true
 }
 
-func addFOFABits(ip net.IP, ones, value int) {
-	for b := 0; b < 4; b++ {
-		if (value>>(3-b))&1 == 0 {
-			continue
+func searchFOFAWindow(ctx context.Context, client *http.Client, base string, creds Creds, query string, size int) ([]Hit, int, int, string, error) {
+	client = withFOFAWindowTimeout(client)
+	var last error
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			if err := waitSurvey(ctx, time.Duration(1<<(attempt-1))*time.Second); err != nil {
+				return nil, 0, 0, "", err
+			}
 		}
-		bit := ones + b
-		ip[bit/8] |= 1 << (7 - bit%8)
+		hits, raw, total, oldest, err := fetchFOFASurvey(ctx, client, base, creds, query, 1, size)
+		if err == nil || !retryableVendor(err) {
+			return hits, raw, total, oldest, err
+		}
+		last = err
 	}
+	return nil, 0, 0, "", last
+}
+
+// withFOFAWindowTimeout gives a full page of survey rows two minutes to arrive.
+func withFOFAWindowTimeout(client *http.Client) *http.Client {
+	if client == nil {
+		return &http.Client{Timeout: 2 * time.Minute}
+	}
+	if client.Timeout <= 0 || client.Timeout >= 2*time.Minute {
+		return client
+	}
+	next := *client
+	next.Timeout = 2 * time.Minute
+	return &next
 }

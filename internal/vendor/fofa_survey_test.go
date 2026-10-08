@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -22,20 +21,37 @@ func quietFOFAPause(t *testing.T) {
 	t.Cleanup(func() { fofaSurveyPause = prev })
 }
 
-func TestFOFASurveySplitsWhenTheWindowIsFull(t *testing.T) {
+func shrinkFOFAWindow(t *testing.T, size int) {
+	t.Helper()
+	prev := fofaSurveyPageSize
+	fofaSurveyPageSize = size
+	t.Cleanup(func() { fofaSurveyPageSize = prev })
+}
+
+func TestFOFASurveyContinuesFromTheOldestUpdate(t *testing.T) {
 	quietFOFAPause(t)
-	const total = 15000
+	shrinkFOFAWindow(t, 2)
+	const total = 5
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/info/my" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": false, "email": "mapper@example.com", "username": "mapper", "remain_api_query": -1})
 			return
 		}
-		calls.Add(1)
+		n := calls.Add(1)
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-		if page != 1 || size != fofaSurveyPageSize {
-			t.Errorf("page=%d size=%d", page, size)
+		if page != 1 {
+			t.Errorf("page=%d", page)
+		}
+		if n < 3 && size != fofaSurveyPageSize {
+			t.Errorf("size=%d", size)
+		}
+		if n == 3 && size != 1 {
+			t.Errorf("last size=%d", size)
+		}
+		if r.URL.Query().Get("fields") != fofaSurveyFields {
+			t.Errorf("fields=%s", r.URL.Query().Get("fields"))
 		}
 		raw, err := base64.URLEncoding.DecodeString(r.URL.Query().Get("qbase64"))
 		if err != nil {
@@ -48,16 +64,23 @@ func TestFOFASurveySplitsWhenTheWindowIsFull(t *testing.T) {
 		switch {
 		case query == `app="Harbor"`:
 			reported = total
-			results = [][]string{{"https://root.example", "203.0.113.1", "root.example", "Harbor"}}
-		case strings.Contains(query, `ip="0.0.0.0/4"`):
-			reported = 2
 			results = [][]string{
-				{"https://a.example", "203.0.113.2", "a.example", "Harbor"},
-				{"https://b.example", "203.0.113.3", "b.example", "Harbor"},
+				{"https://a.example", "203.0.113.2", "a.example", "Harbor", "2024-03-02 00:00:10"},
+				{"https://b.example", "203.0.113.3", "b.example", "Harbor", "2024-03-02 00:00:08"},
 			}
-		case strings.Contains(query, `ip="16.0.0.0/4"`):
+		case strings.Contains(query, `before="2024-03-02 00:00:08"`):
+			reported = 3
+			results = [][]string{
+				{"https://c.example", "203.0.113.4", "c.example", "Harbor", "2024-03-01 12:00:00"},
+				{"https://d.example", "203.0.113.5", "d.example", "Harbor", "2024-03-01 11:00:00"},
+			}
+		case strings.Contains(query, `before="2024-03-01 11:00:00"`):
 			reported = 1
-			results = [][]string{{"https://c.example", "203.0.113.4", "c.example", "Harbor"}}
+			results = [][]string{
+				{"https://e.example", "203.0.113.6", "e.example", "Harbor", "2024-03-01 09:00:00"},
+			}
+		default:
+			t.Errorf("query %s", query)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": false, "size": reported, "results": results})
 	}))
@@ -68,25 +91,23 @@ func TestFOFASurveySplitsWhenTheWindowIsFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 33 || matched != total || len(hits) != 3 {
+	if calls.Load() != 3 || matched != total || len(hits) != 5 {
 		t.Fatalf("calls=%d matched=%d hits=%d", calls.Load(), matched, len(hits))
 	}
 	got := map[string]bool{}
 	for _, hit := range hits {
 		got[hit.HarborURL] = true
 	}
-	for _, want := range []string{"https://a.example", "https://b.example", "https://c.example"} {
+	for _, want := range []string{"https://a.example", "https://b.example", "https://c.example", "https://d.example", "https://e.example"} {
 		if !got[want] {
 			t.Fatalf("missing %s in %v", want, got)
 		}
-	}
-	if got["https://root.example"] {
-		t.Fatal("root window was kept after the query was split")
 	}
 }
 
 func TestFOFASurveyKeepsTheWindowWhenTheBudgetIsSpent(t *testing.T) {
 	quietFOFAPause(t)
+	shrinkFOFAWindow(t, 1)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/info/my" {
@@ -98,9 +119,11 @@ func TestFOFASurveyKeepsTheWindowWhenTheBudgetIsSpent(t *testing.T) {
 			t.Errorf("page %s", r.URL.Query().Get("page"))
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error":   false,
-			"size":    fofaSurveyPageSize * 5,
-			"results": [][]string{{"https://only.example", "203.0.113.10", "only.example", "Harbor"}},
+			"error": false,
+			"size":  fofaSurveyPageSize * 5,
+			"results": [][]string{
+				{"https://only.example", "203.0.113.10", "only.example", "Harbor", "2024-03-02 00:00:10"},
+			},
 		})
 	}))
 	defer srv.Close()
@@ -111,6 +134,82 @@ func TestFOFASurveyKeepsTheWindowWhenTheBudgetIsSpent(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	if calls.Load() != 1 || matched != fofaSurveyPageSize*5 || len(hits) != 1 {
+		t.Fatalf("calls=%d matched=%d hits=%d", calls.Load(), matched, len(hits))
+	}
+}
+
+func TestFOFASurveyStopsWhenTheCursorDoesNotMove(t *testing.T) {
+	quietFOFAPause(t)
+	shrinkFOFAWindow(t, 2)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/info/my" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": false, "email": "mapper@example.com", "username": "mapper", "remain_api_query": -1})
+			return
+		}
+		n := calls.Add(1)
+		raw, err := base64.URLEncoding.DecodeString(r.URL.Query().Get("qbase64"))
+		if err != nil {
+			t.Errorf("qbase64: %v", err)
+			return
+		}
+		query := string(raw)
+		if n > 1 && !strings.Contains(query, `before="2024-03-02 00:00:08"`) {
+			t.Errorf("query %s", query)
+		}
+		host := "https://a.example"
+		if n > 1 {
+			host = "https://b.example"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": false,
+			"size":  9,
+			"results": [][]string{
+				{host, "203.0.113.2", "a.example", "Harbor", "2024-03-02 00:00:08"},
+				{"https://same.example", "203.0.113.3", "same.example", "Harbor", "2024-03-02 00:00:08"},
+			},
+		})
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	hits, matched, err := SearchSurvey(ctx, srv.Client(), Bases{FOFA: srv.URL}, "fofa", Creds{APIKey: "k", Email: "mapper@example.com"}, `app="Harbor"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || matched != 9 || len(hits) != 3 {
+		t.Fatalf("calls=%d matched=%d hits=%d", calls.Load(), matched, len(hits))
+	}
+}
+
+func TestFOFASurveyRetriesASlowWindow(t *testing.T) {
+	quietFOFAPause(t)
+	shrinkFOFAWindow(t, 1)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/info/my" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": false, "email": "mapper@example.com", "username": "mapper", "remain_api_query": -1})
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": true, "errmsg": "429 请求过快"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":   false,
+			"size":    1,
+			"results": [][]string{{"https://retry.example", "203.0.113.9", "retry.example", "Harbor", "2024-03-02 00:00:10"}},
+		})
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	hits, matched, err := SearchSurvey(ctx, srv.Client(), Bases{FOFA: srv.URL}, "fofa", Creds{APIKey: "k", Email: "mapper@example.com"}, `app="Harbor"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || matched != 1 || len(hits) != 1 {
 		t.Fatalf("calls=%d matched=%d hits=%d", calls.Load(), matched, len(hits))
 	}
 }
@@ -138,49 +237,80 @@ func TestFOFASurveyStopsBeforeSearchingWhenQueriesAreSpent(t *testing.T) {
 	}
 }
 
-func TestSplitFOFAPrefix(t *testing.T) {
-	kids := splitFOFAPrefix(nil)
-	if len(kids) != 32 {
-		t.Fatalf("root children %d", len(kids))
-	}
-	found := false
-	for _, n := range kids {
-		if n.String() == "0.0.0.0/4" {
-			found = true
+func TestFOFASurveyStopsAtTheFirstTotal(t *testing.T) {
+	quietFOFAPause(t)
+	shrinkFOFAWindow(t, 2)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/info/my" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": false, "email": "mapper@example.com", "username": "mapper", "remain_api_query": -1})
+			return
 		}
-	}
-	if !found {
-		t.Fatal("missing 0.0.0.0/4")
-	}
-	_, block, err := net.ParseCIDR("16.0.0.0/4")
+		n := calls.Add(1)
+		raw, err := base64.URLEncoding.DecodeString(r.URL.Query().Get("qbase64"))
+		if err != nil {
+			t.Errorf("qbase64: %v", err)
+			return
+		}
+		query := string(raw)
+		stamp := "2024-06-01 00:00:00"
+		host := "https://new.example"
+		reported := 4
+		if n > 1 {
+			if !strings.Contains(query, `before="2024-06-01 00:00:00"`) {
+				t.Errorf("query %s", query)
+			}
+			stamp = "2023-01-01 00:00:00"
+			host = "https://old.example"
+			reported = 99999
+		}
+		tail := "https://tail.example"
+		if n > 1 {
+			tail = "https://older.example"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": false,
+			"size":  reported,
+			"results": [][]string{
+				{host, "203.0.113.2", "a.example", "Harbor", "2024-08-01 00:00:00"},
+				{tail, "203.0.113.3", "tail.example", "Harbor", stamp},
+			},
+		})
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	hits, matched, err := SearchSurvey(ctx, srv.Client(), Bases{FOFA: srv.URL}, "fofa", Creds{APIKey: "k", Email: "mapper@example.com"}, `app="Harbor"`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kids = splitFOFAPrefix(block)
-	if len(kids) != 16 || kids[0].String() != "16.0.0.0/8" || kids[15].String() != "31.0.0.0/8" {
-		t.Fatalf("got %d from %s to %s", len(kids), kids[0].String(), kids[len(kids)-1].String())
+	if calls.Load() != 2 || matched != 4 || len(hits) != 4 {
+		t.Fatalf("calls=%d matched=%d hits=%d", calls.Load(), matched, len(hits))
 	}
-	_, wide, err := net.ParseCIDR("10.1.0.0/20")
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestFOFABeforeCursor(t *testing.T) {
+	next, at, ok := fofaBeforeCursor("2024-03-02 00:00:08")
+	if !ok || next != "2024-03-02 00:00:08" || !at.Equal(time.Date(2024, 3, 2, 0, 0, 8, 0, time.UTC)) {
+		t.Fatalf("next=%s at=%s ok=%v", next, at, ok)
 	}
-	kids = splitFOFAPrefix(wide)
-	if len(kids) != 16 || kids[0].String() != "10.1.0.0/24" || kids[15].String() != "10.1.15.0/24" {
-		t.Fatalf("/20 children %s .. %s (%d)", kids[0].String(), kids[len(kids)-1].String(), len(kids))
+	next, _, ok = fofaBeforeCursor("2024-03-02")
+	if !ok || next != "2024-03-02 00:00:00" {
+		t.Fatalf("date-only next=%s ok=%v", next, ok)
 	}
-	_, leaf, err := net.ParseCIDR("10.1.2.0/24")
-	if err != nil {
-		t.Fatal(err)
+	if _, _, ok = fofaBeforeCursor(""); ok {
+		t.Fatal("empty time advanced")
 	}
-	if splitFOFAPrefix(leaf) != nil {
-		t.Fatal("a /24 still split")
+	if _, _, ok = fofaBeforeCursor("not-a-time"); ok {
+		t.Fatal("garbage time advanced")
 	}
-	_, v6, err := net.ParseCIDR("2001:db8::/32")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if splitFOFAPrefix(v6) != nil {
-		t.Fatal("an IPv6 /32 still split")
+	if oldestFOFAUpdate([][]string{
+		{"h", "1", "d", "t", "2024-03-02 00:00:10"},
+		{"h", "1", "d", "t", "2024-03-02 00:00:08"},
+		{"h", "1", "d", "t"},
+		{"h", "1", "d", "t", "later"},
+	}) != "2024-03-02 00:00:08" {
+		t.Fatal("oldest update was not the earliest parseable time")
 	}
 }
 
