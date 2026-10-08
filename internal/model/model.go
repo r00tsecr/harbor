@@ -27,6 +27,7 @@ type Asset struct {
 	SizeUnit      string   `json:"size_unit"`
 	PullCount     int64    `json:"pull_count"`
 	Tags          []Tag    `json:"tags"`
+	ProjectID     int      `json:"project_id,omitempty"`
 }
 
 // Tag is a named artifact reference on a repository.

@@ -53,6 +53,7 @@ func TestVendorImportAndManualSelection(t *testing.T) {
 				"port":      reg.Port,
 				"hostnames": []string{"127.0.0.1"},
 				"org":       "shodan-org",
+				"ssl":       map[string]any{"cert": map[string]any{"subject": map[string]string{"O": "shodan-org"}}},
 			}},
 		})
 	}))
@@ -131,7 +132,7 @@ func TestVendorImportAndManualSelection(t *testing.T) {
 	}
 	raw, _ := fofaSeen.Load().(string)
 	enc := encodedQuery(raw, "qbase64")
-	decoded, err := base64.StdEncoding.DecodeString(enc)
+	decoded, err := base64.URLEncoding.DecodeString(enc)
 	if err != nil || string(decoded) != query {
 		t.Fatalf("fofa qbase64 %q decode %q err %v", enc, decoded, err)
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -88,5 +89,101 @@ func TestSearchSavedAssets(t *testing.T) {
 	}
 	if len(byTag) != 1 || byTag[0].RepoName != "internal/app" {
 		t.Fatalf("tag search = %#v", byTag)
+	}
+}
+
+func TestListAssetsPagesAndMatchesHost(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "harbor.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []model.Asset{
+		{
+			HarborURL: "http://10.1.2.3:8443", RepoName: "library/alpha", Company: "甲",
+			Domains: []string{"cdn.example"}, Public: true, SizeMagnitude: 2, SizeUnit: "GB",
+			PullCount: 4, ProjectID: 1, Tags: []model.Tag{{Name: "latest"}, {Name: "1.0"}},
+		},
+		{
+			HarborURL: "https://harbor.example.com", RepoName: "library/beta", Company: "乙",
+			Domains: []string{"ops.example"}, Public: false, PrivateDev: true, SizeMagnitude: 8, SizeUnit: "MB",
+			PullCount: 1, ProjectID: 2, Tags: []model.Tag{{Name: "dev"}},
+		},
+		{
+			HarborURL: "http://10.9.9.9", RepoName: "library/gamma", Company: "甲",
+			Public: true, SizeMagnitude: 1, SizeUnit: "MB", PullCount: 3, ProjectID: 3,
+		},
+	}
+	for _, row := range rows {
+		if _, err := st.Upsert(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := st.ListAssets(AssetFilter{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 3 || len(page.Items) != 1 || page.Items[0].RepoName != "library/alpha" || page.Items[0].TagCount != 2 {
+		t.Fatalf("first page %#v", page)
+	}
+	if page.Public != 2 || page.PrivateDev != 1 || page.Companies != 2 || page.Pulls != 8 || page.Tagged != 2 {
+		t.Fatalf("totals %#v", page)
+	}
+	next, err := st.ListAssets(AssetFilter{Limit: 1, Offset: 1})
+	if err != nil || len(next.Items) != 1 || next.Items[0].RepoName != "library/beta" {
+		t.Fatalf("second page %#v %v", next.Items, err)
+	}
+	byIP, err := st.ListAssets(AssetFilter{Host: "10.1.2.3"})
+	if err != nil || byIP.Total != 1 || byIP.Items[0].RepoName != "library/alpha" {
+		t.Fatalf("ip search %#v %v", byIP, err)
+	}
+	byDomain, err := st.ListAssets(AssetFilter{Q: "ops.example"})
+	if err != nil || byDomain.Total != 1 || byDomain.Items[0].RepoName != "library/beta" {
+		t.Fatalf("domain search %#v %v", byDomain, err)
+	}
+	byTag, err := st.ListAssets(AssetFilter{Tag: "dev", Public: "no"})
+	if err != nil || byTag.Total != 1 || byTag.Items[0].RepoName != "library/beta" {
+		t.Fatalf("tag filter %#v %v", byTag, err)
+	}
+}
+
+func TestSettingsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "harbor.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting("shodan_apikey", "stored-key"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["shodan_apikey"] != "stored-key" {
+		t.Fatalf("settings = %#v", got)
+	}
+	if err := reopened.DeleteSetting("shodan_apikey"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["shodan_apikey"]; ok {
+		t.Fatalf("deleted setting still present: %#v", got)
+	}
+}
+
+func TestRejectNonSQLiteFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notes.json")
+	if err := os.WriteFile(path, []byte("{\"assets\":[]}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("non-sqlite file opened")
 	}
 }

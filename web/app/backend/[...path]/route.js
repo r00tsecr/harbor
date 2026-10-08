@@ -13,18 +13,20 @@ async function proxy(req, ctx) {
   if (accept) headers.set("accept", accept);
 
   const init = { method: req.method, headers, redirect: "manual" };
-  if (req.method !== "GET" && req.method !== "HEAD") {
+  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "DELETE") {
     init.body = Buffer.from(await req.arrayBuffer());
   }
   const res = await fetch(target, init);
   const out = new Headers();
-  const responseType = res.headers.get("content-type");
-  if (responseType) out.set("content-type", responseType);
-  const disposition = res.headers.get("content-disposition");
-  if (disposition) out.set("content-disposition", disposition);
-  return new Response(await res.arrayBuffer(), { status: res.status, headers: out });
+  for (const name of ["content-type", "content-disposition", "content-length", "x-harbor-image"]) {
+    const value = res.headers.get(name);
+    if (value) out.set(name, value);
+  }
+  return new Response(res.body, { status: res.status, headers: out });
 }
 
 export const GET = proxy;
 export const POST = proxy;
+export const PATCH = proxy;
+export const DELETE = proxy;
 export const dynamic = "force-dynamic";

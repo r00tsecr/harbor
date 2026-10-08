@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/url"
@@ -90,7 +91,7 @@ func TestCollectAndTagActions(t *testing.T) {
 	if detail.Digest != fixtest.NginxDigest || detail.Size != fixtest.NginxBytes || detail.Tag != fixtest.NginxTag || detail.MediaType != fixtest.MediaType || detail.PushTime != fixtest.PushTime {
 		t.Fatalf("detail = %#v", detail)
 	}
-	jump, err := harbor.JumpURL(reg.URL, fixtest.NginxRepo, fixtest.NginxTag)
+	jump, err := harbor.JumpURL(reg.URL, fixtest.NginxRepo, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,24 +106,23 @@ func TestCollectAndTagActions(t *testing.T) {
 	if ju.Host != src.Host {
 		t.Fatalf("jump host %s, harbor host %s", ju.Host, src.Host)
 	}
-	wantPath := "/harbor/projects/library/repositories/nginx/artifacts/" + fixtest.NginxTag
+	wantPath := "/harbor/projects/1/repositories/nginx/artifacts-tab"
 	if ju.Path != wantPath {
 		t.Fatalf("jump path = %s", ju.Path)
 	}
 
-	body, err := harbor.Download(ctx, reg.Client, reg.URL, fixtest.NginxRepo, fixtest.NginxTag)
-	if err != nil {
+	var body bytes.Buffer
+	if err := harbor.SaveTar(ctx, reg.Client, reg.URL, fixtest.NginxRepo, fixtest.NginxTag, nginx.Public, &body, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if string(body) != fixtest.Manifest {
-		t.Fatalf("download = %q", body)
-	}
-	denied, err := harbor.Download(ctx, reg.Client, reg.URL, fixtest.AppRepo, fixtest.AppTag)
+	fixtest.AssertImageTar(t, body.Bytes())
+	body.Reset()
+	err = harbor.SaveTar(ctx, reg.Client, reg.URL, fixtest.AppRepo, fixtest.AppTag, app.Public, &body, "", "")
 	if !errors.Is(err, harbor.ErrAccessDenied) {
 		t.Fatalf("denied err = %v", err)
 	}
-	if len(denied) != 0 || string(denied) == fixtest.DeniedBody {
-		t.Fatalf("denied bytes = %q", denied)
+	if body.Len() != 0 {
+		t.Fatalf("denied bytes = %d", body.Len())
 	}
 	if reg.SawAuth() {
 		t.Fatal("tag actions sent credentials to Harbor")

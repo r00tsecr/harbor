@@ -1,4 +1,6 @@
 data/
+images/
+/nexus/
 bin/
 *.log
 web/node_modules/

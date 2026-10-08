@@ -41,17 +41,20 @@ const (
 
 	MediaType  = "application/vnd.docker.container.image.v1+json"
 	PushTime   = "2024-06-01T00:00:00.000Z"
-	Manifest   = "{\"manifest\":\"nginx-public\"}\n"
 	DeniedBody = "DENIED-ARTIFACT-BYTES"
 )
 
 // Harbor is a fixture registry. Client trusts its certificate when TLS is on.
 type Harbor struct {
-	URL    string
-	Port   int
-	Client *http.Client
-	saw    atomic.Bool
+	URL       string
+	Port      int
+	Client    *http.Client
+	saw       atomic.Bool
+	manifests atomic.Int32
 }
+
+// ManifestGets counts manifest requests. A cached artifact must not increase it.
+func (h *Harbor) ManifestGets() int { return int(h.manifests.Load()) }
 
 // SawAuth reports whether any request carried an Authorization header.
 func (h *Harbor) SawAuth() bool { return h.saw.Load() }
@@ -129,9 +132,20 @@ func (h *Harbor) handler() http.Handler {
 	mux.HandleFunc("GET /api/v2.0/projects", func(w http.ResponseWriter, r *http.Request) {
 		note(r)
 		writeJSON(w, []map[string]any{
-			{"name": "library", "metadata": map[string]any{"public": "true"}},
-			{"name": "internal", "metadata": map[string]any{"public": "false"}},
+			{"name": "library", "project_id": 1, "metadata": map[string]any{"public": "true"}},
+			{"name": "internal", "project_id": 2, "metadata": map[string]any{"public": "false"}},
 		})
+	})
+	mux.HandleFunc("GET /api/v2.0/projects/{project}", func(w http.ResponseWriter, r *http.Request) {
+		note(r)
+		switch r.PathValue("project") {
+		case "library":
+			writeJSON(w, map[string]any{"name": "library", "project_id": 1, "metadata": map[string]any{"public": "true"}})
+		case "internal":
+			writeJSON(w, map[string]any{"name": "internal", "project_id": 2, "metadata": map[string]any{"public": "false"}})
+		default:
+			http.NotFound(w, r)
+		}
 	})
 	mux.HandleFunc("GET /api/v2.0/projects/{project}/repositories", func(w http.ResponseWriter, r *http.Request) {
 		note(r)
@@ -154,10 +168,11 @@ func (h *Harbor) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v2/{project}/{repo}/manifests/{tag}", func(w http.ResponseWriter, r *http.Request) {
 		note(r)
+		h.manifests.Add(1)
 		project, repo, tag := r.PathValue("project"), r.PathValue("repo"), r.PathValue("tag")
 		if project == "library" && repo == "nginx" && tag == NginxTag {
 			w.Header().Set("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
-			_, _ = w.Write([]byte(Manifest))
+			_, _ = w.Write(nginxImage.Manifest)
 			return
 		}
 		if project == "internal" && repo == "app" && tag == AppTag {
@@ -166,6 +181,20 @@ func (h *Harbor) handler() http.Handler {
 			return
 		}
 		http.NotFound(w, r)
+	})
+	mux.HandleFunc("GET /v2/{project}/{repo}/blobs/{digest}", func(w http.ResponseWriter, r *http.Request) {
+		note(r)
+		if r.PathValue("project") != "library" || r.PathValue("repo") != "nginx" {
+			http.NotFound(w, r)
+			return
+		}
+		blob, ok := nginxImage.Blobs[r.PathValue("digest")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(blob)
 	})
 	return mux
 }

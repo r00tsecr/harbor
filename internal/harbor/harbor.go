@@ -1,5 +1,6 @@
 // Package harbor talks to a registry's ordinary HTTP API.
-// It does not guess credentials and does not retry an access denial.
+// Public image downloads use an anonymous registry pull and are packed as a docker-load tar.
+// It does not guess credentials. A refused token or a non-public project yields ErrAccessDenied and no image bytes.
 package harbor
 
 import (
@@ -24,8 +25,9 @@ var ErrAccessDenied = errors.New("harbor access denied")
 const pageSize = 100
 
 type project struct {
-	Name     string `json:"name"`
-	Metadata struct {
+	ProjectID int    `json:"project_id"`
+	Name      string `json:"name"`
+	Metadata  struct {
 		Public any `json:"public"`
 	} `json:"metadata"`
 }
@@ -61,6 +63,13 @@ func ListRepositories(ctx context.Context, client *http.Client, harborURL, compa
 		return nil, err
 	}
 	var out []model.Asset
+	var soft error
+	note := func(err error) {
+		if err == nil || missingRepo(err) || soft != nil {
+			return
+		}
+		soft = err
+	}
 	for _, p := range projects {
 		name := strings.TrimSpace(p.Name)
 		if name == "" {
@@ -68,14 +77,16 @@ func ListRepositories(ctx context.Context, client *http.Client, harborURL, compa
 		}
 		repos, err := getPaged[repository](ctx, client, base+"/api/v2.0/projects/"+url.PathEscape(name)+"/repositories")
 		if err != nil {
-			return nil, err
+			note(err)
+			continue
 		}
 		public := truthy(p.Metadata.Public)
 		for _, repo := range repos {
 			full := fullName(name, repo.Name)
-			arts, err := getPaged[artifact](ctx, client, base+"/api/v2.0/projects/"+url.PathEscape(name)+"/repositories/"+url.PathEscape(repoPath(name, full))+"/artifacts?with_tag=true")
+			arts, err := getPaged[artifact](ctx, client, base+"/api/v2.0/projects/"+url.PathEscape(name)+"/repositories/"+repoSegment(repoPath(name, full))+"/artifacts?with_tag=true")
 			if err != nil {
-				return nil, err
+				note(err)
+				continue
 			}
 			var total int64
 			var tags []model.Tag
@@ -98,6 +109,7 @@ func ListRepositories(ctx context.Context, client *http.Client, harborURL, compa
 			asset, err := model.Canonical(model.Asset{
 				HarborURL:     base,
 				RepoName:      full,
+				ProjectID:     p.ProjectID,
 				Company:       company,
 				Domains:       domains,
 				Public:        public,
@@ -112,6 +124,9 @@ func ListRepositories(ctx context.Context, client *http.Client, harborURL, compa
 			}
 			out = append(out, asset)
 		}
+	}
+	if len(out) == 0 && soft != nil {
+		return nil, soft
 	}
 	if out == nil {
 		out = []model.Asset{}
@@ -128,7 +143,7 @@ func Detail(ctx context.Context, client *http.Client, harborURL, repoName, tag s
 	if err != nil {
 		return model.ArtifactDetail{}, err
 	}
-	endpoint := base + "/api/v2.0/projects/" + url.PathEscape(project) + "/repositories/" + url.PathEscape(repo) + "/artifacts/" + url.PathEscape(tag)
+	endpoint := base + "/api/v2.0/projects/" + url.PathEscape(project) + "/repositories/" + repoSegment(repo) + "/artifacts/" + url.PathEscape(tag)
 	var art artifact
 	if err := getJSON(ctx, client, endpoint, &art); err != nil {
 		return model.ArtifactDetail{}, err
@@ -143,56 +158,41 @@ func Detail(ctx context.Context, client *http.Client, harborURL, repoName, tag s
 	}, nil
 }
 
-// JumpURL is a browser URL on the same Harbor for this repository tag.
-func JumpURL(harborURL, repoName, tag string) (string, error) {
-	project, repo, base, err := parts(harborURL, repoName)
+// JumpURL is the Harbor UI page for one repository.
+// Harbor's own router uses the numeric project id and an artifacts-tab path.
+func JumpURL(harborURL, repoName string, projectID int) (string, error) {
+	_, repo, base, err := parts(harborURL, repoName)
 	if err != nil {
 		return "", err
 	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", err
+	if projectID <= 0 {
+		return "", fmt.Errorf("缺少项目编号")
 	}
-	u.Path = "/harbor/projects/" + project + "/repositories/" + repo + "/artifacts/" + tag
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String(), nil
+	return base + "/harbor/projects/" + strconv.Itoa(projectID) + "/repositories/" + url.PathEscape(repo) + "/artifacts-tab", nil
 }
 
-// Download fetches artifact bytes from the registry's own public manifest URL.
-// On HTTP 401 or 403 it returns ErrAccessDenied and no bytes.
-func Download(ctx context.Context, client *http.Client, harborURL, repoName, tag string) ([]byte, error) {
+// ProjectID reads the numeric project id from the Harbor project API.
+func ProjectID(ctx context.Context, client *http.Client, harborURL, projectName string) (int, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	project, repo, base, err := parts(harborURL, repoName)
+	base, err := model.NormalizeHarborURL(harborURL)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	endpoint := base + "/v2/" + url.PathEscape(project) + "/" + url.PathEscape(repo) + "/manifests/" + url.PathEscape(tag)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
+	projectName = strings.TrimSpace(projectName)
+	if projectName == "" {
+		return 0, fmt.Errorf("缺少项目名称")
 	}
-	req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	var item project
+	endpoint := base + "/api/v2.0/projects/" + url.PathEscape(projectName)
+	if err := getJSON(ctx, client, endpoint, &item); err != nil {
+		return 0, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		return nil, ErrAccessDenied
+	if item.ProjectID <= 0 {
+		return 0, fmt.Errorf("缺少项目编号")
 	}
-	if resp.StatusCode != http.StatusOK {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("harbor download %s: %s", resp.Status, strings.TrimSpace(string(snippet)))
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	return item.ProjectID, nil
 }
 
 func parts(harborURL, repoName string) (project, repo, base string, err error) {
@@ -217,6 +217,12 @@ func fullName(project, name string) string {
 
 func repoPath(project, full string) string {
 	return strings.TrimPrefix(full, project+"/")
+}
+
+// repoSegment encodes a repository name for Harbor's project API.
+// The server decodes the request path once before routing, so a slash in the name is escaped twice.
+func repoSegment(name string) string {
+	return url.PathEscape(url.PathEscape(name))
 }
 
 func truthy(v any) bool {
@@ -274,6 +280,21 @@ func withPage(raw string, page int) (string, error) {
 	return u.String(), nil
 }
 
+type apiStatusError struct {
+	code   int
+	status string
+	body   string
+}
+
+func (e *apiStatusError) Error() string {
+	return fmt.Sprintf("harbor api %s: %s", e.status, e.body)
+}
+
+func missingRepo(err error) bool {
+	var status *apiStatusError
+	return errors.As(err, &status) && status.code == http.StatusNotFound
+}
+
 func getJSON(ctx context.Context, client *http.Client, endpoint string, dest any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -295,7 +316,7 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, dest any
 		if len(snippet) > 200 {
 			snippet = snippet[:200]
 		}
-		return fmt.Errorf("harbor api %s: %s", resp.Status, strings.TrimSpace(string(snippet)))
+		return &apiStatusError{code: resp.StatusCode, status: resp.Status, body: strings.TrimSpace(string(snippet))}
 	}
 	if err := json.Unmarshal(body, dest); err != nil {
 		return fmt.Errorf("harbor api decode: %w", err)

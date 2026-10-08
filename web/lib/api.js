@@ -1,7 +1,17 @@
+import { PERM_KEY } from "./access";
+
 export const TOKEN_KEY = "harbor_map_token";
+export const USER_KEY = "harbor_map_user";
+export { PERM_KEY };
 
 export function token() {
   return sessionStorage.getItem(TOKEN_KEY) || "";
+}
+
+export function clearSession() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(USER_KEY);
+  sessionStorage.removeItem(PERM_KEY);
 }
 
 export async function api(path, options = {}) {
@@ -23,7 +33,7 @@ export async function api(path, options = {}) {
     }
   }
   if (res.status === 401 && !path.startsWith("/api/login")) {
-    sessionStorage.removeItem(TOKEN_KEY);
+    clearSession();
     window.location.href = "/";
   }
   if (!res.ok) {
