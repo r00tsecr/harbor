@@ -78,6 +78,18 @@ func TestAnonymousDownloadStoresSummaryAndRefusalStoresNothing(t *testing.T) {
 	if bytesIn(t, files.Dir(), fixtest.NexusDeniedBody) || fileCount(t, files.Dir()) != 0 {
 		t.Fatal("refused download stored bytes")
 	}
+	for _, repo := range []string{".", ".."} {
+		raw, err := ContentURL(nx.URL, repo, fixtest.NexusPath)
+		if err == nil || strings.Contains(raw, "/repository/.") {
+			t.Fatalf("repository %q -> %s %v", repo, raw, err)
+		}
+		if _, err := client.Download(context.Background(), files, nx.URL, repo, fixtest.NexusPath); err == nil {
+			t.Fatalf("download accepted repository %q", repo)
+		}
+	}
+	if fileCount(t, files.Dir()) != 0 {
+		t.Fatal("dot repository stored a file")
+	}
 	rec, err := client.Download(context.Background(), files, nx.URL, fixtest.NexusRepo, fixtest.NexusPath)
 	if err != nil {
 		t.Fatal(err)

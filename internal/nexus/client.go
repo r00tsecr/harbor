@@ -91,6 +91,10 @@ func (c *Client) Download(ctx context.Context, files *Files, origin, repository,
 	if repository == "" || path == "" || strings.Contains(path, "..") {
 		return Record{}, fmt.Errorf("仓库或路径为空")
 	}
+	rawURL, err := ContentURL(origin, repository, path)
+	if err != nil {
+		return Record{}, err
+	}
 	sum := Summary{Repository: repository, Path: path}
 	found, ferr := c.lookup(ctx, origin, repository, path)
 	if ferr != nil && !errors.Is(ferr, ErrAccessDenied) {
@@ -98,10 +102,6 @@ func (c *Client) Download(ctx context.Context, files *Files, origin, repository,
 	}
 	if ferr == nil {
 		sum = found
-	}
-	rawURL, err := ContentURL(origin, repository, path)
-	if err != nil {
-		return Record{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -142,6 +142,9 @@ func ContentURL(origin, repository, path string) (string, error) {
 	path = strings.Trim(strings.TrimSpace(path), "/")
 	if repository == "" || path == "" {
 		return "", fmt.Errorf("仓库或路径为空")
+	}
+	if repository == "." || repository == ".." {
+		return "", fmt.Errorf("路径无效")
 	}
 	var b strings.Builder
 	b.WriteString(origin)

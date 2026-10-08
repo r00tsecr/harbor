@@ -157,7 +157,7 @@ func cutBrowse(fragment string) (string, bool) {
 func Query(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
 	case "shodan":
-		return `product:"Nexus Repository Manager"`
+		return `http.title:"Nexus Repository Manager"`
 	case "fofa":
 		return `app="Nexus-Repository-Manager"`
 	default:

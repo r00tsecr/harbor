@@ -306,7 +306,7 @@ func TestNexusSurveyKeepsTheOtherPlatformWhenOneStops(t *testing.T) {
 	if !strings.Contains(body, "已用完") || !strings.Contains(body, "http://kept.example.test:8081") {
 		t.Fatalf("partial survey %s", body)
 	}
-	if shodanQuery.Load().(string) != `product:"Nexus Repository Manager"` {
+	if shodanQuery.Load().(string) != `http.title:"Nexus Repository Manager"` {
 		t.Fatalf("shodan query %v", shodanQuery.Load())
 	}
 	listed := call(t, client, http.MethodGet, srv.URL+"/api/nexus", token, nil, http.StatusOK)

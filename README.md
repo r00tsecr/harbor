@@ -4,7 +4,7 @@ Harbor 暴露面资产测绘服务。它保存 Harbor 地址、仓库名称、�
 
 采集只调用目标 Harbor 的普通 HTTP API。公开项目的下载按 Docker 匿名拉取取得镜像，并打包成 `docker load` 可用的 tar，保存在程序目录的 `images/`。同一标签已有成品时直接下载该文件。打包结束后删除拉取用的临时层目录。非公开项目，或匿名令牌被拒绝时，不保存、不返回镜像字节。单次不超过 1GB。
 
-资产页分成 Harbor 和 Nexus。Harbor 仍是每个仓库一行。Nexus 每个 Sonatype Nexus Repository Manager 一条项目，对应这个实例的 Browse assets and components。打开项目后按组件和资产列出应用树，每个节点带有 Summary 和 path。浏览地址 `#browse/browse:{仓库}:{路径}` 解出仓库名和资产路径；示例 `applications` 与 `istio-base/1.1.0/istio-base-1.1.0.tgz` 的下载地址是 `{实例}/repository/applications/istio-base/1.1.0/istio-base-1.1.0.tgz`。下载只使用该仓库自己允许的匿名访问，把文件和 Summary、path 一起写到 `nexus/`。匿名访问被拒绝时返回「目标 Nexus 拒绝访问」，不保存文件字节。单次不超过 1GB。Nexus 测绘使用已保存的 Shodan 和 FOFA 凭据，默认查询分别是 `product:"Nexus Repository Manager"` 和 `app="Nexus-Repository-Manager"`，按实例地址合并后写入 Nexus 项目列表。
+资产页分成 Harbor 和 Nexus。Harbor 仍是每个仓库一行。Nexus 每个 Sonatype Nexus Repository Manager 一条项目，对应这个实例的 Browse assets and components。打开项目后按组件和资产列出应用树，每个节点带有 Summary 和 path。浏览地址 `#browse/browse:{仓库}:{路径}` 解出仓库名和资产路径；示例 `applications` 与 `istio-base/1.1.0/istio-base-1.1.0.tgz` 的下载地址是 `{实例}/repository/applications/istio-base/1.1.0/istio-base-1.1.0.tgz`。下载只使用该仓库自己允许的匿名访问，把文件和 Summary、path 一起写到 `nexus/`。匿名访问被拒绝时返回「目标 Nexus 拒绝访问」，不保存文件字节。单次不超过 1GB。Nexus 测绘使用已保存的 Shodan 和 FOFA 凭据，默认查询分别是 `http.title:"Nexus Repository Manager"` 和 `app="Nexus-Repository-Manager"`，按实例地址合并后写入 Nexus 项目列表。
 
 ## 运行
 
