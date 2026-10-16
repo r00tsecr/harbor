@@ -1,14 +1,19 @@
 package nexus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 )
+
+// errExtDirectUnavailable means this origin did not return repository references.
+var errExtDirectUnavailable = errors.New("extdirect unavailable")
 
 // MaxBytes is the largest anonymous asset this service stores.
 const MaxBytes int64 = 1 << 30
@@ -25,40 +30,74 @@ func (c *Client) http() *http.Client {
 	return http.DefaultClient
 }
 
-// ReadTree lists repositories, folds component and asset pages, and returns the application tree.
-func (c *Client) ReadTree(ctx context.Context, origin string) ([]Node, error) {
+// PromoteOrigin reads one origin's repositories.
+// The bool is true when the origin should leave the candidate table:
+// the repository list was read, or the origin cannot be requested.
+func PromoteOrigin(ctx context.Context, httpClient *http.Client, origin, company string, domains []string) ([]Asset, bool, error) {
+	repos, err := (&Client{HTTP: httpClient}).ListRepositories(ctx, origin)
+	if err != nil {
+		return nil, Discard(err), err
+	}
+	out := make([]Asset, 0, len(repos))
+	for _, repo := range repos {
+		asset, err := NewAsset(origin, company, domains, repo)
+		if err != nil {
+			continue
+		}
+		out = append(out, asset)
+	}
+	return out, true, nil
+}
+
+// ListRepositories reads repository references for one origin.
+// The call is coreui_Repository.readReferences. A missing extdirect response
+// uses the REST repository list.
+func (c *Client) ListRepositories(ctx context.Context, origin string) ([]Repository, error) {
 	origin, err := NormalizeOrigin(origin)
 	if err != nil {
 		return nil, err
 	}
-	if _, code, err := c.getJSON(ctx, origin+"/service/rest/v1/status"); err != nil {
-		return nil, err
-	} else if code < 200 || code >= 300 {
-		return nil, fmt.Errorf("Nexus 返回 %d", code)
+	refs, err := c.readReferences(ctx, origin)
+	if err == nil {
+		return refs, nil
 	}
-	body, code, err := c.getJSON(ctx, origin+"/service/rest/v1/repositories")
+	if !errors.Is(err, errExtDirectUnavailable) {
+		return nil, err
+	}
+	return c.repositoriesFromREST(ctx, origin)
+}
+
+// ReadRepository folds one repository's component and asset pages into a tree.
+func (c *Client) ReadRepository(ctx context.Context, origin, repository string) ([]Node, error) {
+	origin, err := NormalizeOrigin(origin)
 	if err != nil {
 		return nil, err
 	}
-	if code < 200 || code >= 300 {
-		return nil, fmt.Errorf("Nexus 返回 %d", code)
+	repository = strings.Trim(strings.TrimSpace(repository), "/")
+	if repository == "" || repository == "." || repository == ".." {
+		return nil, fmt.Errorf("路径无效")
 	}
-	names, err := RepositoriesFrom(body)
+	items, err := c.readRepositoryItems(ctx, origin, repository)
+	if err != nil {
+		return nil, err
+	}
+	return BuildTree(items), nil
+}
+
+// ReadTree lists repositories, folds component and asset pages, and returns the application tree.
+func (c *Client) ReadTree(ctx context.Context, origin string) ([]Node, error) {
+	refs, err := c.ListRepositories(ctx, origin)
+	if err != nil {
+		return nil, err
+	}
+	origin, err = NormalizeOrigin(origin)
 	if err != nil {
 		return nil, err
 	}
 	var items []Summary
 	read, denied := 0, 0
-	for _, name := range names {
-		comps, err := c.collect(ctx, origin, name, "components")
-		if errors.Is(err, ErrAccessDenied) {
-			denied++
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		assets, err := c.collect(ctx, origin, name, "assets")
+	for _, ref := range refs {
+		got, err := c.readRepositoryItems(ctx, origin, ref.Name)
 		if errors.Is(err, ErrAccessDenied) {
 			denied++
 			continue
@@ -67,13 +106,108 @@ func (c *Client) ReadTree(ctx context.Context, origin string) ([]Node, error) {
 			return nil, err
 		}
 		read++
-		items = append(items, MergeSummaries(comps, assets)...)
-		items = append(items, Summary{Repository: name})
+		items = append(items, got...)
 	}
 	if read == 0 && denied > 0 {
 		return nil, ErrAccessDenied
 	}
-	return BuildTree(items), nil
+	tree := BuildTree(items)
+	byName := map[string]Repository{}
+	for _, ref := range refs {
+		byName[ref.Name] = ref
+	}
+	for i := range tree {
+		if ref, ok := byName[tree[i].Name]; ok {
+			copyRef := ref
+			tree[i].Reference = &copyRef
+		}
+	}
+	return tree, nil
+}
+
+func (c *Client) readRepositoryItems(ctx context.Context, origin, name string) ([]Summary, error) {
+	comps, err := c.collect(ctx, origin, name, "components")
+	if err != nil && !errors.Is(err, ErrAccessDenied) {
+		return nil, err
+	}
+	compDenied := errors.Is(err, ErrAccessDenied)
+	assets, err := c.collect(ctx, origin, name, "assets")
+	if err != nil && !errors.Is(err, ErrAccessDenied) {
+		return nil, err
+	}
+	assetDenied := errors.Is(err, ErrAccessDenied)
+	if compDenied && assetDenied {
+		return nil, ErrAccessDenied
+	}
+	items := MergeSummaries(comps, assets)
+	return append(items, Summary{Repository: name}), nil
+}
+
+func (c *Client) readReferences(ctx context.Context, origin string) ([]Repository, error) {
+	limit := referenceLimit
+	if limit < 1 {
+		limit = 1
+	}
+	seen := map[string]struct{}{}
+	var all []Repository
+	for page := 1; page <= 100; page++ {
+		start := (page - 1) * limit
+		body, code, err := c.postJSON(ctx, origin+"/service/extdirect", referenceRequest(page, start, limit))
+		if err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		if code < 200 || code >= 300 {
+			if page == 1 {
+				return nil, errExtDirectUnavailable
+			}
+			break
+		}
+		batch, total, err := ReferencesFrom(body)
+		if err != nil {
+			if page == 1 {
+				return nil, errExtDirectUnavailable
+			}
+			break
+		}
+		added := 0
+		for _, ref := range batch {
+			if _, ok := seen[ref.Name]; ok {
+				continue
+			}
+			seen[ref.Name] = struct{}{}
+			all = append(all, ref)
+			added++
+		}
+		if added == 0 || len(batch) < limit || (total > 0 && len(all) >= total) {
+			break
+		}
+	}
+	return all, nil
+}
+
+func (c *Client) repositoriesFromREST(ctx context.Context, origin string) ([]Repository, error) {
+	body, code, err := c.getJSON(ctx, origin+"/service/rest/v1/repositories")
+	if err != nil {
+		return nil, err
+	}
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return nil, ErrAccessDenied
+	}
+	if code < 200 || code >= 300 {
+		return nil, fmt.Errorf("Nexus 返回 %d", code)
+	}
+	names, err := RepositoriesFrom(body)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Repository, 0, len(names))
+	for _, name := range names {
+		out = append(out, Repository{Name: name})
+	}
+	return out, nil
 }
 
 // Download fetches one asset from its repository content path and stores the bytes with Summary and path.
@@ -110,7 +244,7 @@ func (c *Client) Download(ctx context.Context, files *Files, origin, repository,
 	req.Header.Set("Accept", "*/*")
 	resp, err := c.http().Do(req)
 	if err != nil {
-		return Record{}, err
+		return Record{}, explainDial(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -246,7 +380,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) ([]byte, int, error
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http().Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, explainDial(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -258,6 +392,62 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) ([]byte, int, error
 		return nil, resp.StatusCode, err
 	}
 	return body, resp.StatusCode, nil
+}
+
+func (c *Client) postJSON(ctx context.Context, rawURL string, payload []byte) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return nil, 0, explainDial(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil, resp.StatusCode, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return body, resp.StatusCode, nil
+}
+
+// explainDial turns a failed dial into the same short reason Harbor records.
+func explainDial(err error) error {
+	if err == nil || errors.Is(err, ErrAccessDenied) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("连接超时")
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return fmt.Errorf("域名不存在")
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "no such host"):
+		return fmt.Errorf("域名不存在")
+	case strings.Contains(msg, "connection refused"):
+		return fmt.Errorf("端口拒绝")
+	case strings.Contains(msg, "no route to host"), strings.Contains(msg, "network is unreachable"):
+		return fmt.Errorf("网络不可达")
+	case strings.Contains(msg, "i/o timeout"), strings.Contains(msg, "timeout"):
+		return fmt.Errorf("连接超时")
+	case strings.Contains(msg, "first record does not look like a tls handshake"),
+		strings.Contains(msg, "record layer failure"),
+		strings.Contains(msg, "server gave http response to https client"):
+		return fmt.Errorf("不是 HTTPS 服务")
+	case strings.Contains(msg, "certificate is valid for"), strings.Contains(msg, "doesn't match any of the subject alternative names"):
+		return fmt.Errorf("证书名称和地址不一致")
+	default:
+		return err
+	}
 }
 
 func cleanType(ct string) string {

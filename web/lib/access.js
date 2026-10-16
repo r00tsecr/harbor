@@ -24,6 +24,7 @@ const PAGES = [
   { href: "/collect", perm: "collect" },
   { href: "/sync", any: ["sync", "sync.manage"] },
   { href: "/sync/logs", perm: "logs" },
+  { href: "/audit", perm: "audit" },
 ];
 
 export function firstHref(permissions) {
@@ -36,7 +37,9 @@ export function firstHref(permissions) {
 }
 
 export function pathAllowed(pathname, permissions) {
+  if (pathname === "/sync/queue" || pathname.startsWith("/sync/queue/")) return allows(permissions, "assets");
   if (pathname.startsWith("/assets")) return allows(permissions, "assets");
+  if (pathname.startsWith("/images")) return allows(permissions, "images");
   if (pathname.startsWith("/import")) return allows(permissions, "import");
   if (pathname === "/settings") return allows(permissions, "apikey", "users");
   const page = PAGES.find((item) => item.href === pathname);

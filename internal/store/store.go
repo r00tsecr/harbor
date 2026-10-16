@@ -119,11 +119,54 @@ func (s *Store) configure() error {
 			company TEXT NOT NULL DEFAULT '',
 			domains TEXT NOT NULL DEFAULT '[]'
 		);
+		CREATE TABLE IF NOT EXISTS nexus_repos (
+			id TEXT PRIMARY KEY,
+			url TEXT NOT NULL UNIQUE,
+			origin TEXT NOT NULL,
+			name TEXT NOT NULL,
+			type TEXT NOT NULL DEFAULT '',
+			format TEXT NOT NULL DEFAULT '',
+			version_policy TEXT NOT NULL DEFAULT '',
+			online INTEGER,
+			description TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			company TEXT NOT NULL DEFAULT '',
+			domains TEXT NOT NULL DEFAULT '[]'
+		);
+		CREATE TABLE IF NOT EXISTS nexus_checks (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			at TEXT NOT NULL,
+			origin TEXT NOT NULL,
+			status TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			repos INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS audit_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			at TEXT NOT NULL,
+			username TEXT NOT NULL DEFAULT '',
+			ip TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			target TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL DEFAULT '',
+			ok INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS login_locks (
+			ip TEXT PRIMARY KEY,
+			fails INTEGER NOT NULL DEFAULT 0,
+			locked_until TEXT NOT NULL DEFAULT '',
+			banned INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
 	`)
 	if err != nil {
 		return err
 	}
 	_, err = s.db.Exec(`ALTER TABLE assets ADD COLUMN project_id INTEGER NOT NULL DEFAULT 0`)
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	_, err = s.db.Exec(`ALTER TABLE nexus_projects ADD COLUMN tries INTEGER NOT NULL DEFAULT 0`)
 	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return err
 	}

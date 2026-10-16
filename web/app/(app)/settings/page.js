@@ -5,6 +5,7 @@ import { api } from "../../../lib/api";
 import { allows, useAccess } from "../../../lib/access";
 import PageHeader from "../../../components/page-header";
 import AccessAdmin from "../../../components/access-admin";
+import IPBans from "../../../components/ip-bans";
 
 const EMPTY = {
   shodan_apikey: "",
@@ -239,6 +240,7 @@ export default function SettingsPage() {
         </section>
       </div> : null}
       {manageUsers ? <AccessAdmin /> : null}
+      {manageUsers ? <IPBans /> : null}
     </>
   );
 }

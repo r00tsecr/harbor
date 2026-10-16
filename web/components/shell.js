@@ -12,13 +12,37 @@ const GROUPS = [
     label: "工作台",
     items: [
       { href: "/overview", label: "总览", icon: "overview", perm: "overview" },
-      { href: "/assets", label: "资产", icon: "assets", perm: "assets" },
-      { href: "/images", label: "制品库", icon: "images", perm: "images" },
+      {
+        label: "资产",
+        icon: "assets",
+        perm: "assets",
+        children: [
+          { href: "/assets", label: "Harbor" },
+          { href: "/assets/nexus", label: "Nexus" },
+        ],
+      },
+      {
+        label: "制品库",
+        icon: "images",
+        perm: "images",
+        children: [
+          { href: "/images", label: "Harbor" },
+          { href: "/images/nexus", label: "Nexus" },
+        ],
+      },
       { href: "/shodan", label: "Shodan", icon: "shodan", perm: "shodan" },
       { href: "/fofa", label: "FOFA", icon: "fofa", perm: "fofa" },
       { href: "/collect", label: "采集", icon: "collect", perm: "collect" },
-      { href: "/sync", label: "同步记录", icon: "records", any: ["sync", "sync.manage"] },
-      { href: "/sync/logs", label: "同步日志", icon: "logs", perm: "logs" },
+      {
+        label: "同步",
+        icon: "records",
+        children: [
+          { href: "/sync", label: "同步记录", any: ["sync", "sync.manage"] },
+          { href: "/sync/queue", label: "确认队列", perm: "assets" },
+          { href: "/sync/logs", label: "同步日志", perm: "logs" },
+        ],
+      },
+      { href: "/audit", label: "审计", icon: "audit", perm: "audit" },
     ],
   },
   {
@@ -27,7 +51,20 @@ const GROUPS = [
   },
 ];
 
+function childAllowed(child, permissions) {
+  if (child.any) return allows(permissions, ...child.any);
+  if (child.perm) return allows(permissions, child.perm);
+  return true;
+}
+
 function itemAllowed(item, permissions) {
+  if (item.children) {
+    const visible = item.children.some((child) => childAllowed(child, permissions));
+    if (!visible) return false;
+    if (item.any) return allows(permissions, ...item.any);
+    if (item.perm) return allows(permissions, item.perm);
+    return true;
+  }
   if (item.any) return allows(permissions, ...item.any);
   return allows(permissions, item.perm);
 }
@@ -128,6 +165,16 @@ function Icon({ name }) {
       </svg>
     );
   }
+  if (name === "audit") {
+    return (
+      <svg {...props}>
+        <path d="M8 3.5h6.2L19 8.2V19.5A1.5 1.5 0 0 1 17.5 21H8A1.5 1.5 0 0 1 6.5 19.5v-14A1.5 1.5 0 0 1 8 3.5z" />
+        <path d="M14.2 3.5V8.2H19" />
+        <path d="m9.2 13.2 1.8 1.8 3.6-3.8" />
+        <path d="M9.2 17.5h5.6" />
+      </svg>
+    );
+  }
   return (
     <svg {...props}>
       <path d="M4 7h16M4 12h16M4 17h16" />
@@ -138,21 +185,42 @@ function Icon({ name }) {
   );
 }
 
-function active(pathname, href) {
-  if (href === "/assets") return pathname === "/assets" || pathname.startsWith("/assets/");
+function childActive(pathname, href) {
+  if (href === "/assets") {
+    return pathname === "/assets" || (pathname.startsWith("/assets/") && !pathname.startsWith("/assets/nexus"));
+  }
+  if (href === "/assets/nexus") return pathname === "/assets/nexus" || (pathname.startsWith("/assets/nexus/") && !pathname.startsWith("/assets/nexus/queue"));
+  if (href === "/sync/queue") return pathname === "/sync/queue" || pathname.startsWith("/sync/queue/");
+  if (href === "/images") return pathname === "/images";
+  if (href === "/images/nexus") return pathname === "/images/nexus" || pathname.startsWith("/images/nexus/");
   return pathname === href;
 }
 
 function currentMeta(pathname) {
-  if (pathname.startsWith("/assets/") && pathname !== "/assets") {
-    return { group: "工作台", page: "仓库详情" };
+  if (pathname === "/assets/nexus/queue" || pathname.startsWith("/assets/nexus/queue/")) {
+    return ["工作台", "同步", "确认队列"];
+  }
+  if (pathname.startsWith("/assets")) {
+    const nexus = pathname === "/assets/nexus" || pathname.startsWith("/assets/nexus/");
+    const trail = ["工作台", "资产", nexus ? "Nexus" : "Harbor"];
+    if (pathname !== (nexus ? "/assets/nexus" : "/assets")) trail.push("仓库详情");
+    return trail;
+  }
+  if (pathname.startsWith("/images")) {
+    const nexus = pathname === "/images/nexus" || pathname.startsWith("/images/nexus/");
+    return ["工作台", "制品库", nexus ? "Nexus" : "Harbor"];
   }
   for (const group of GROUPS) {
     for (const item of group.items) {
-      if (active(pathname, item.href)) return { group: group.label, page: item.label };
+      if (item.href && pathname === item.href) return [group.label, item.label];
+      if (item.children) {
+        for (const child of item.children) {
+          if (pathname === child.href) return [group.label, item.label, child.label];
+        }
+      }
     }
   }
-  return { group: "Harbor", page: "资产测绘" };
+  return ["Harbor", "资产测绘"];
 }
 
 export default function Shell({ children }) {
@@ -233,11 +301,13 @@ export default function Shell({ children }) {
     );
   }
 
-  const meta = currentMeta(pathname);
+  const trail = currentMeta(pathname);
   const name = user || "已登录";
   const groups = GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => itemAllowed(item, permissions)),
+    items: group.items.filter((item) => itemAllowed(item, permissions)).map((item) => (
+      item.children ? { ...item, children: item.children.filter((child) => childAllowed(child, permissions)) } : item
+    )),
   })).filter((group) => group.items.length > 0);
   const home = allows(permissions, "overview") ? "/overview" : (firstHref(permissions) || "/settings");
 
@@ -256,12 +326,31 @@ export default function Shell({ children }) {
           {groups.map((group) => (
             <div className="nav-group" key={group.label}>
               <p className="nav-label">{group.label}</p>
-              {group.items.map((item) => (
+              {group.items.map((item) => item.children ? (
+                <div className="nav-branch" key={item.label}>
+                  <p className="nav-branch-label">
+                    <Icon name={item.icon} />
+                    <span>{item.label}</span>
+                  </p>
+                  <div className="nav-sub">
+                    {item.children.map((child) => (
+                      <Link
+                        key={child.href}
+                        href={child.href}
+                        className={childActive(pathname, child.href) ? "nav-link sub active" : "nav-link sub"}
+                        aria-current={childActive(pathname, child.href) ? "page" : undefined}
+                      >
+                        {child.label}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              ) : (
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={active(pathname, item.href) ? "nav-link active" : "nav-link"}
-                  aria-current={active(pathname, item.href) ? "page" : undefined}
+                  className={pathname === item.href ? "nav-link active" : "nav-link"}
+                  aria-current={pathname === item.href ? "page" : undefined}
                 >
                   <Icon name={item.icon} />
                   {item.label}
@@ -284,9 +373,12 @@ export default function Shell({ children }) {
           <header className="content-bar">
             <button type="button" className="menu-btn" onClick={() => setOpen(true)}>菜单</button>
             <p className="crumb">
-              <span>{meta.group}</span>
-              <span aria-hidden="true"> / </span>
-              <b>{meta.page}</b>
+              {trail.map((part, index) => (
+                <span key={`${part}-${index}`}>
+                  {index > 0 ? <span aria-hidden="true"> / </span> : null}
+                  {index === trail.length - 1 ? <b>{part}</b> : <span>{part}</span>}
+                </span>
+              ))}
             </p>
           </header>
           <div className="content-body">

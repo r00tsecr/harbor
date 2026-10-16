@@ -49,7 +49,7 @@ export default function AssetDetailPage() {
   return (
     <>
       <PageHeader title="仓库详情" lead="查看这条仓库记录。公开项目打包进制品库，再次下载不再拉取。" />
-      <Link className="back" href="/assets">返回资产</Link>
+      <Link className="back" href="/assets">返回 Harbor</Link>
       {banner ? <p className={bad ? "banner bad" : "banner ok"} role={bad ? "alert" : "status"}>{banner}</p> : null}
       {missing ? <p className="empty">资产不存在</p> : null}
       {item ? (

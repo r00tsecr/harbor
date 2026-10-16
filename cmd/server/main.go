@@ -49,8 +49,9 @@ func main() {
 			FOFA:   env("FOFA_BASE", ""),
 			Hunter: env("HUNTER_BASE", ""),
 		},
-		Images: images,
-		Nexus:  nexusFiles,
+		Images:  images,
+		Nexus:   nexusFiles,
+		Resolve: true,
 	})
 	srv := &http.Server{
 		Addr:              addr,

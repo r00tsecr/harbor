@@ -2,6 +2,10 @@ package nexus
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +63,81 @@ func TestReadTreeFoldsPagesIntoSummary(t *testing.T) {
 	if tree[0].Path != "" || tree[0].Summary.Repository != fixtest.NexusRepo {
 		t.Fatalf("repository root = %#v", tree[0])
 	}
+	if tree[0].Reference == nil || tree[0].Reference.Format != "helm" || tree[0].Reference.Type != "hosted" || tree[0].Reference.Online == nil || !*tree[0].Reference.Online {
+		t.Fatalf("reference = %#v", tree[0].Reference)
+	}
+	proxy := findRepo(tree, "quay-proxy")
+	if proxy == nil || proxy.Reference == nil || proxy.Reference.Format != "docker" || proxy.Reference.Type != "proxy" || proxy.Reference.Description != "Remote Available" {
+		t.Fatalf("proxy = %#v", proxy)
+	}
+}
+
+func TestRepositoryReferencesPageAndFallBack(t *testing.T) {
+	prev := referenceLimit
+	referenceLimit = 1
+	t.Cleanup(func() { referenceLimit = prev })
+	nx := fixtest.StartNexus(t)
+	refs, err := (&Client{}).ListRepositories(context.Background(), nx.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].Name != fixtest.NexusRepo || refs[1].Name != "quay-proxy" {
+		t.Fatalf("refs = %#v", refs)
+	}
+	if nx.AuthHits.Load() != 0 {
+		t.Fatal("reference read sent Authorization")
+	}
+	restOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/service/rest/v1/repositories" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"name":"applications","format":"raw"}]`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(restOnly.Close)
+	refs, err = (&Client{}).ListRepositories(context.Background(), restOnly.URL)
+	if err != nil || len(refs) != 1 || refs[0].Name != "applications" || refs[0].Format != "" {
+		t.Fatalf("rest refs = %#v %v", refs, err)
+	}
+}
+
+func TestRepositoryURLIsTheAssetID(t *testing.T) {
+	online := true
+	a, err := NewAsset("http://203.0.113.65:8081", "", nil, Repository{
+		Name: "quay-proxy", Type: "proxy", Format: "docker", Online: &online, Description: "Remote Available",
+		URL: "http://203.0.113.65:8081/repository/quay-proxy/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewAsset("http://203.0.113.65:8081/", "", nil, Repository{
+		Name: "quay-proxy", URL: "http://203.0.113.65:8081/repository/quay-proxy",
+	})
+	if err != nil || a.ID != b.ID || a.URL != "http://203.0.113.65:8081/repository/quay-proxy" {
+		t.Fatalf("id %s %s url %s", a.ID, b.ID, a.URL)
+	}
+	closed, drop, err := PromoteOrigin(context.Background(), http.DefaultClient, "http://127.0.0.1:1", "", nil)
+	if !drop || len(closed) != 0 || err == nil || err.Error() != "端口拒绝" {
+		t.Fatalf("closed %v %v %v", drop, closed, err)
+	}
+}
+
+func TestExplainDialNamesTheFailure(t *testing.T) {
+	err := explainDial(&net.DNSError{Err: "no such host", Name: "missing.example", IsNotFound: true})
+	if err == nil || err.Error() != "域名不存在" || strings.Contains(err.Error(), "missing.example") {
+		t.Fatalf("dns %v", err)
+	}
+	if explainDial(errors.New("dial tcp 127.0.0.1:8081: connect: connection refused")).Error() != "端口拒绝" {
+		t.Fatal("refused")
+	}
+	if explainDial(errors.New("dial tcp: lookup x: no route to host")).Error() != "网络不可达" {
+		t.Fatal("route")
+	}
+	tlsErr := explainDial(errors.New(`Get "https://203.0.113.65:8081/service/extdirect": tls: first record does not look like a TLS handshake`))
+	if tlsErr == nil || tlsErr.Error() != "不是 HTTPS 服务" || strings.Contains(tlsErr.Error(), "203.0.113.65") {
+		t.Fatalf("tls %v", tlsErr)
+	}
 }
 
 func TestAnonymousDownloadStoresSummaryAndRefusalStoresNothing(t *testing.T) {
@@ -109,6 +188,15 @@ func TestAnonymousDownloadStoresSummaryAndRefusalStoresNothing(t *testing.T) {
 	if string(body) != fixtest.NexusBody || stored.Summary.Version != fixtest.NexusVersion || stored.Path != fixtest.NexusPath {
 		t.Fatalf("stored %q %#v", body, stored)
 	}
+}
+
+func findRepo(nodes []Node, name string) *Node {
+	for i := range nodes {
+		if nodes[i].Name == name && nodes[i].Path == "" {
+			return &nodes[i]
+		}
+	}
+	return nil
 }
 
 func findAsset(nodes []Node, path string) *Node {

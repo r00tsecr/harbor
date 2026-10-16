@@ -38,23 +38,25 @@ type Config struct {
 	Bases   vendor.Bases
 	Images  *library.Library
 	Nexus   *nexus.Files
+	Resolve bool
 }
 
 type server struct {
-	store      *store.Store
-	auth       *auth.Manager
-	client     *http.Client
-	icpBase    string
-	bases      vendor.Bases
-	images     *library.Library
-	nexus      *nexus.Files
-	syncClient *http.Client
-	projMu     sync.Mutex
-	projID     map[string]int
-	syncMu     sync.Mutex
-	syncCancel map[string]context.CancelFunc
-	stopWanted map[string]bool
-	paused     atomic.Bool
+	store       *store.Store
+	auth        *auth.Manager
+	client      *http.Client
+	icpBase     string
+	bases       vendor.Bases
+	images      *library.Library
+	nexus       *nexus.Files
+	nexusClient *http.Client
+	syncClient  *http.Client
+	projMu      sync.Mutex
+	projID      map[string]int
+	syncMu      sync.Mutex
+	syncCancel  map[string]context.CancelFunc
+	stopWanted  map[string]bool
+	paused      atomic.Bool
 }
 
 type assetView struct {
@@ -119,16 +121,21 @@ func New(cfg Config) http.Handler {
 		}
 		cfg.Images = lib
 	}
+	nexusClient := cfg.Client
+	if ownClient {
+		nexusClient = nexusProbeClient()
+	}
 	s := &server{
-		store:      cfg.Store,
-		auth:       cfg.Auth,
-		client:     cfg.Client,
-		icpBase:    cfg.ICPBase,
-		bases:      fillBases(cfg.Bases),
-		images:     cfg.Images,
-		nexus:      cfg.Nexus,
-		syncClient: syncClient,
-		projID:     map[string]int{},
+		store:       cfg.Store,
+		auth:        cfg.Auth,
+		client:      cfg.Client,
+		icpBase:     cfg.ICPBase,
+		bases:       fillBases(cfg.Bases),
+		images:      cfg.Images,
+		nexus:       cfg.Nexus,
+		nexusClient: nexusClient,
+		syncClient:  syncClient,
+		projID:      map[string]int{},
 	}
 	if cfg.Store != nil && cfg.Auth != nil {
 		user, pass := cfg.Auth.Operator()
@@ -138,9 +145,16 @@ func New(cfg Config) http.Handler {
 		cfg.Auth.UseDirectory(accountDirectory{cfg.Store})
 	}
 	s.startSync()
+	if cfg.Resolve && cfg.Store != nil {
+		go s.resolveNexus()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("GET /api/audit", s.permit(auth.PermAudit)(s.auditList))
+	mux.HandleFunc("GET /api/locks", s.permit(auth.PermUsers)(s.lockList))
+	mux.HandleFunc("POST /api/locks", s.permit(auth.PermUsers)(s.lockBan))
+	mux.HandleFunc("POST /api/locks/lift", s.permit(auth.PermUsers)(s.lockLift))
 	mux.HandleFunc("GET /api/me", s.permit()(s.me))
 	mux.HandleFunc("GET /api/users", s.permit(auth.PermUsers)(s.listUsers))
 	mux.HandleFunc("POST /api/users", s.permit(auth.PermUsers)(s.createUser))
@@ -187,13 +201,19 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/assets/{id}/platforms", s.permit(auth.PermDownload)(s.platforms))
 	mux.HandleFunc("GET /api/assets/{id}/download", s.permit(auth.PermDownload)(s.download))
 	mux.HandleFunc("GET /api/nexus", s.permit(auth.PermAssets)(s.nexusList))
+	mux.HandleFunc("GET /api/nexus/files", s.permit(auth.PermImages)(s.nexusFileList))
+	mux.HandleFunc("GET /api/nexus/files/{id}/download", s.permit(auth.PermDownload)(s.nexusFileDownload))
+	mux.HandleFunc("DELETE /api/nexus/files/{id}", s.permit(auth.PermImageDelete)(s.nexusFileDelete))
+	mux.HandleFunc("GET /api/nexus/queue", s.permit(auth.PermAssets)(s.nexusQueue))
+	mux.HandleFunc("GET /api/nexus/checks", s.permit(auth.PermAssets)(s.nexusChecks))
 	mux.HandleFunc("GET /api/nexus/{id}", s.permit(auth.PermAssets)(s.nexusProject))
+	mux.HandleFunc("GET /api/nexus/{id}/browse", s.permit(auth.PermAssets)(s.nexusBrowse))
 	mux.HandleFunc("GET /api/nexus/{id}/download", s.permit(auth.PermDownload)(s.nexusDownload))
 	mux.HandleFunc("POST /api/nexus/survey", s.permit(auth.PermSurvey)(s.nexusSurvey))
 	mux.HandleFunc("GET /api/images", s.permit(auth.PermImages)(s.imageList))
 	mux.HandleFunc("GET /api/images/{id}/download", s.permit(auth.PermDownload)(s.imageDownload))
 	mux.HandleFunc("DELETE /api/images/{id}", s.permit(auth.PermImageDelete)(s.imageDelete))
-	return withCORS(mux)
+	return withCORS(s.observe(mux))
 }
 
 func (s *server) vendorBases() vendor.Bases {
@@ -298,16 +318,45 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请求无效")
 		return
 	}
+	ip := clientIP(r)
+	now := time.Now()
+	if s.store != nil && ip != "" {
+		if lock, active := s.store.ActiveLoginLock(ip, now); active {
+			msg := lockMessage(lock, now)
+			s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, loginFailureDetail(msg, body.Password), false)
+			writeErr(w, http.StatusTooManyRequests, msg)
+			return
+		}
+	}
 	token, err := s.auth.Login(body.Username, body.Password)
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
+		if !errors.Is(err, auth.ErrInvalid) {
+			s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, loginFailureDetail("登录失败", body.Password), false)
+			writeErr(w, http.StatusBadGateway, "登录失败")
+			return
+		}
+		msg := "用户名或密码错误"
+		code := http.StatusUnauthorized
+		if s.store != nil && ip != "" {
+			lock, noteErr := s.store.NoteLoginFailure(ip, now)
+			if noteErr == nil && lock.Active(now) {
+				msg = lockMessage(lock, now)
+				code = http.StatusTooManyRequests
+			}
+		}
+		s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, loginFailureDetail(msg, body.Password), false)
+		writeErr(w, code, msg)
 		return
+	}
+	if s.store != nil && ip != "" {
+		_ = s.store.ClearLoginFailures(ip)
 	}
 	p, ok := s.auth.Principal(token)
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
+	s.writeAuditAs(r, p.Username, "登录", p.Username, "", true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":       token,
 		"username":    p.Username,

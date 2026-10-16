@@ -23,6 +23,7 @@ const (
 	PermSyncManage  = "sync.manage"
 	PermAPIKey      = "apikey"
 	PermUsers       = "users"
+	PermAudit       = "audit"
 )
 
 // Catalog is the fixed permission list used by roles.
@@ -43,6 +44,7 @@ func Catalog() []Permission {
 		{ID: PermSyncManage, Label: "管理同步队列", Group: "操作"},
 		{ID: PermAPIKey, Label: "配置 API Key", Group: "操作"},
 		{ID: PermUsers, Label: "用户与权限", Group: "操作"},
+		{ID: PermAudit, Label: "审计", Group: "工作台"},
 	}
 }
 

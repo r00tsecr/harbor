@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -155,22 +156,104 @@ func TestNexusAPIListsTreeDownloadAndSurvey(t *testing.T) {
 		t.Fatalf("second survey origins %s", again)
 	}
 
+	promoted, drop, err := nexus.PromoteOrigin(context.Background(), reg.Client, nx.URL, "示例机构", nil)
+	if err != nil || !drop || len(promoted) != 2 {
+		t.Fatalf("promote %v %v %#v", err, drop, promoted)
+	}
+	for _, asset := range promoted {
+		if _, err := st.UpsertNexusRepo(asset); err != nil {
+			t.Fatal(err)
+		}
+	}
 	listed := call(t, client, http.MethodGet, srv.URL+"/api/nexus", token, nil, http.StatusOK)
 	var nexusPage struct {
 		Items []struct {
-			ID     string `json:"id"`
-			Origin string `json:"origin"`
+			ID          string `json:"id"`
+			Origin      string `json:"origin"`
+			Name        string `json:"name"`
+			URL         string `json:"url"`
+			Type        string `json:"type"`
+			Format      string `json:"format"`
+			Description string `json:"description"`
 		} `json:"items"`
 		Total int `json:"total"`
 	}
-	if err := json.Unmarshal([]byte(listed), &nexusPage); err != nil || nexusPage.Total != 1 || len(nexusPage.Items) != 1 {
+	if err := json.Unmarshal([]byte(listed), &nexusPage); err != nil || nexusPage.Total != 2 || len(nexusPage.Items) != 2 {
 		t.Fatalf("nexus list %s", listed)
 	}
-	if nexusPage.Items[0].Origin != nx.URL {
-		t.Fatalf("nexus row %s", listed)
+	var repoID string
+	seenRepo := map[string]bool{}
+	for _, item := range nexusPage.Items {
+		if item.Origin != nx.URL || !strings.HasPrefix(item.URL, nx.URL+"/repository/") {
+			t.Fatalf("nexus row %#v", item)
+		}
+		seenRepo[item.Name] = true
+		if item.Name == fixtest.NexusRepo {
+			repoID = item.ID
+			if item.Format != "helm" || item.Type != "hosted" {
+				t.Fatalf("applications %#v", item)
+			}
+		}
+		if item.Name == "quay-proxy" && (item.Format != "docker" || item.Description != "Remote Available") {
+			t.Fatalf("proxy %#v", item)
+		}
 	}
-	if strings.Contains(listed, "library/nginx") {
-		t.Fatalf("nexus list contained a harbor repository %s", listed)
+	if repoID == "" || !seenRepo["quay-proxy"] || strings.Contains(listed, "library/nginx") {
+		t.Fatalf("nexus list %s", listed)
+	}
+	narrow := call(t, client, http.MethodGet, srv.URL+"/api/nexus?"+url.Values{"status": {"Remote Available"}, "format": {"docker"}}.Encode(), token, nil, http.StatusOK)
+	var narrowPage struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+		Total int `json:"total"`
+		All   int `json:"all"`
+	}
+	if err := json.Unmarshal([]byte(narrow), &narrowPage); err != nil || narrowPage.All != 2 || narrowPage.Total != 1 || len(narrowPage.Items) != 1 || narrowPage.Items[0].Name != "quay-proxy" {
+		t.Fatalf("filtered nexus list %s", narrow)
+	}
+
+	queued := call(t, client, http.MethodGet, srv.URL+"/api/nexus/queue", token, nil, http.StatusOK)
+	if strings.Contains(queued, "项目不存在") || !strings.Contains(queued, nx.URL) {
+		t.Fatalf("queue %s", queued)
+	}
+	var queuePage struct {
+		Items []struct {
+			Origin string `json:"origin"`
+			Tries  int    `json:"tries"`
+		} `json:"items"`
+		Total   int `json:"total"`
+		Pending int `json:"pending"`
+	}
+	if err := json.Unmarshal([]byte(queued), &queuePage); err != nil || queuePage.Pending < 1 || queuePage.Total < 1 {
+		t.Fatalf("queue %s", queued)
+	}
+	queuedOrigin := false
+	for _, item := range queuePage.Items {
+		if item.Origin == nx.URL && item.Tries == 0 {
+			queuedOrigin = true
+		}
+	}
+	if !queuedOrigin {
+		t.Fatalf("queue %s", queued)
+	}
+	if err := st.AddNexusCheck(nx.URL, "confirmed", "", 2); err != nil {
+		t.Fatal(err)
+	}
+	checked := call(t, client, http.MethodGet, srv.URL+"/api/nexus/checks?status=confirmed", token, nil, http.StatusOK)
+	if strings.Contains(checked, "项目不存在") || !strings.Contains(checked, nx.URL) {
+		t.Fatalf("checks %s", checked)
+	}
+	var checkPage struct {
+		Items []struct {
+			Origin string `json:"origin"`
+			Status string `json:"status"`
+			Repos  int    `json:"repos"`
+		} `json:"items"`
+		Confirmed int `json:"confirmed"`
+	}
+	if err := json.Unmarshal([]byte(checked), &checkPage); err != nil || checkPage.Confirmed != 1 || len(checkPage.Items) != 1 || checkPage.Items[0].Status != "confirmed" || checkPage.Items[0].Repos != 2 || checkPage.Items[0].Origin != nx.URL {
+		t.Fatalf("checks %s", checked)
 	}
 
 	call(t, client, http.MethodPost, srv.URL+"/api/collect", token, []byte(`{"harbor_url":"`+reg.URL+`"}`), http.StatusOK)
@@ -191,27 +274,31 @@ func TestNexusAPIListsTreeDownloadAndSurvey(t *testing.T) {
 		t.Fatalf("harbor download %d %s", harborResp.StatusCode, harborResp.Header.Get("Content-Type"))
 	}
 
-	id := nexusPage.Items[0].ID
+	id := repoID
 	detail := call(t, client, http.MethodGet, srv.URL+"/api/nexus/"+id, token, nil, http.StatusOK)
-	var project struct {
-		Origin string       `json:"origin"`
-		Tree   []nexus.Node `json:"tree"`
-	}
+	var project nexus.Asset
 	if err := json.Unmarshal([]byte(detail), &project); err != nil {
 		t.Fatal(err)
 	}
-	leaf := findNexusAsset(project.Tree, fixtest.NexusPath)
-	if project.Origin != nx.URL {
-		t.Fatalf("project origin %s", project.Origin)
+	if project.Origin != nx.URL || project.Name != fixtest.NexusRepo || project.Format != "helm" || project.Type != "hosted" {
+		t.Fatalf("project %s", detail)
 	}
+	browsed := call(t, client, http.MethodGet, srv.URL+"/api/nexus/"+id+"/browse", token, nil, http.StatusOK)
+	var opened struct {
+		Tree []nexus.Node `json:"tree"`
+	}
+	if err := json.Unmarshal([]byte(browsed), &opened); err != nil {
+		t.Fatal(err)
+	}
+	leaf := findNexusAsset(opened.Tree, fixtest.NexusPath)
 	if leaf == nil || leaf.Summary.Repository != fixtest.NexusRepo || leaf.Summary.Path != fixtest.NexusPath || leaf.Summary.Name != fixtest.NexusName || leaf.Path != fixtest.NexusPath {
-		t.Fatalf("tree %s", detail)
+		t.Fatalf("tree %s", browsed)
 	}
 	if nx.AuthHits.Load() != 0 {
 		t.Fatal("detail sent Authorization")
 	}
 
-	deniedURL := srv.URL + "/api/nexus/" + id + "/download?" + url.Values{"repository": {fixtest.NexusRepo}, "path": {fixtest.NexusDenied}}.Encode()
+	deniedURL := srv.URL + "/api/nexus/" + id + "/download?" + url.Values{"path": {fixtest.NexusDenied}}.Encode()
 	deniedResp, deniedBody := callRaw(t, client, http.MethodGet, deniedURL, token, nil)
 	if deniedResp.StatusCode != http.StatusForbidden || !strings.Contains(string(deniedBody), "目标 Nexus 拒绝访问") || strings.Contains(string(deniedBody), fixtest.NexusDeniedBody) {
 		t.Fatalf("denied %d %s", deniedResp.StatusCode, deniedBody)
@@ -220,7 +307,7 @@ func TestNexusAPIListsTreeDownloadAndSurvey(t *testing.T) {
 		t.Fatal("refused download stored a file")
 	}
 
-	okURL := srv.URL + "/api/nexus/" + id + "/download?" + url.Values{"repository": {fixtest.NexusRepo}, "path": {fixtest.NexusPath}}.Encode()
+	okURL := srv.URL + "/api/nexus/" + id + "/download?" + url.Values{"path": {fixtest.NexusPath}}.Encode()
 	okResp, okBody := callRaw(t, client, http.MethodGet, okURL, token, nil)
 	if okResp.StatusCode != http.StatusOK || okResp.Header.Get("Content-Type") == "application/x-tar" || string(okBody) != fixtest.NexusBody {
 		t.Fatalf("nexus download %d %s %q", okResp.StatusCode, okResp.Header.Get("Content-Type"), okBody)
@@ -234,6 +321,25 @@ func TestNexusAPIListsTreeDownloadAndSurvey(t *testing.T) {
 	}
 	if nx.AuthHits.Load() != 0 {
 		t.Fatal("download sent Authorization")
+	}
+	stored := call(t, client, http.MethodGet, srv.URL+"/api/nexus/files", token, nil, http.StatusOK)
+	var storedPage struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Path string `json:"path"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(stored), &storedPage); err != nil || len(storedPage.Items) != 1 || storedPage.Items[0].Path != fixtest.NexusPath {
+		t.Fatalf("nexus files %s", stored)
+	}
+	fileResp, fileBody := callRaw(t, client, http.MethodGet, srv.URL+"/api/nexus/files/"+storedPage.Items[0].ID+"/download", token, nil)
+	if fileResp.StatusCode != http.StatusOK || string(fileBody) != fixtest.NexusBody {
+		t.Fatalf("stored download %d %q", fileResp.StatusCode, fileBody)
+	}
+	call(t, client, http.MethodDelete, srv.URL+"/api/nexus/files/"+storedPage.Items[0].ID, token, nil, http.StatusOK)
+	after := call(t, client, http.MethodGet, srv.URL+"/api/nexus/files", token, nil, http.StatusOK)
+	if strings.Contains(after, storedPage.Items[0].ID) {
+		t.Fatalf("deleted file still listed %s", after)
 	}
 	jobs := call(t, client, http.MethodGet, srv.URL+"/api/sync/jobs", token, nil, http.StatusOK)
 	if strings.Contains(jobs, nx.URL) {
@@ -310,7 +416,7 @@ func TestNexusSurveyKeepsTheOtherPlatformWhenOneStops(t *testing.T) {
 		t.Fatalf("shodan query %v", shodanQuery.Load())
 	}
 	listed := call(t, client, http.MethodGet, srv.URL+"/api/nexus", token, nil, http.StatusOK)
-	if !strings.Contains(listed, "http://kept.example.test:8081") || strings.Contains(listed, "library/") {
+	if strings.Contains(listed, "kept.example.test") || strings.Contains(listed, "library/") {
 		t.Fatalf("nexus list %s", listed)
 	}
 	harbor := call(t, client, http.MethodGet, srv.URL+"/api/assets", token, nil, http.StatusOK)

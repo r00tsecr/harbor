@@ -1,4 +1,13 @@
+import net from "node:net";
+
 const API = process.env.API_ORIGIN || "http://127.0.0.1:8080";
+
+function clientAddress(req) {
+  const forwarded = (req.headers.get("x-forwarded-for") || "").trim();
+  if (forwarded === "" || forwarded.includes(",")) return "";
+  const raw = forwarded.replace(/^\[|\]$/g, "");
+  return net.isIP(raw) ? raw : "";
+}
 
 async function proxy(req, ctx) {
   const { path } = await ctx.params;
@@ -11,6 +20,8 @@ async function proxy(req, ctx) {
   if (authorization) headers.set("authorization", authorization);
   const accept = req.headers.get("accept");
   if (accept) headers.set("accept", accept);
+  const client = clientAddress(req);
+  if (client) headers.set("x-forwarded-for", client);
 
   const init = { method: req.method, headers, redirect: "manual" };
   if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "DELETE") {

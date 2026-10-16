@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { api } from "../../../lib/api";
 import { allows, useAccess } from "../../../lib/access";
 import PageHeader from "../../../components/page-header";
 import ImportDialog from "../../../components/import-dialog";
 import SurveyDialog from "../../../components/survey-dialog";
 import DownloadMenu from "../../../components/download-menu";
-import NexusAssets from "../../../components/nexus-assets";
 
 const PAGE_SIZES = [5, 10, 20, 50];
 const WIDTH_KEY = "harbor-asset-col-widths";
@@ -40,6 +40,7 @@ function SortMark({ active, dir }) {
 }
 
 export default function AssetsPage() {
+  const router = useRouter();
   const { permissions } = useAccess();
   const canSurvey = allows(permissions, "survey");
   const canImport = allows(permissions, "import");
@@ -68,14 +69,13 @@ export default function AssetsPage() {
   const [surveyOpen, setSurveyOpen] = useState(false);
   const [widths, setWidths] = useState(defaultWidths);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [kind, setKind] = useState("harbor");
   const loadSeq = useRef(0);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("view") === "nexus") {
-      setKind("nexus");
+      router.replace("/assets/nexus");
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     const tab = new URLSearchParams(window.location.search).get("import");
@@ -137,7 +137,6 @@ export default function AssetsPage() {
   }, []);
 
   useEffect(() => {
-    if (kind !== "harbor") return undefined;
     const seq = ++loadSeq.current;
     const params = new URLSearchParams({
       q: applied,
@@ -172,12 +171,7 @@ export default function AssetsPage() {
         setBanner(err.message);
         setBad(true);
       });
-  }, [applied, hostQ, companyQ, tagQ, vis, dev, sort, page, pageSize, refreshTick, kind]);
-
-  function chooseKind(next) {
-    setKind(next);
-    window.history.replaceState(null, "", next === "nexus" ? "/assets?view=nexus" : "/assets");
-  }
+  }, [applied, hostQ, companyQ, tagQ, vis, dev, sort, page, pageSize, refreshTick]);
 
   function onSearch(event) {
     event.preventDefault();
@@ -241,18 +235,11 @@ export default function AssetsPage() {
   return (
     <>
       <PageHeader
-        title="资产"
-        lead={kind === "nexus"
-          ? "每个 Nexus Repository Manager 一条项目。打开项目查看应用树，下载时按路径读取文件，并保存 Summary 和 path。"
-          : "每个仓库一行，按页加载。搜索可以匹配域名和 IP。拖动表头边缘调整列宽。下载时再选择标签和架构。"}
+        title="Harbor"
+        lead="每个仓库一行，按页加载。搜索可以匹配域名和 IP。拖动表头边缘调整列宽。下载时再选择标签和架构。"
       />
-      <div className="segment kind-switch" role="tablist" aria-label="资产类型">
-        <button type="button" role="tab" aria-selected={kind === "harbor"} onClick={() => chooseKind("harbor")}>Harbor</button>
-        <button type="button" role="tab" aria-selected={kind === "nexus"} onClick={() => chooseKind("nexus")}>Nexus</button>
-      </div>
-      {kind === "nexus" ? <NexusAssets canSurvey={canSurvey} /> : null}
-      {kind === "harbor" && banner ? <p className={bad ? "banner bad" : "banner ok"} role={bad ? "alert" : "status"}>{banner}</p> : null}
-      {kind === "harbor" ? <section className="panel table-panel">
+      {banner ? <p className={bad ? "banner bad" : "banner ok"} role={bad ? "alert" : "status"}>{banner}</p> : null}
+      <section className="panel table-panel">
         <div className="table-toolbar">
           <div className="mini-stats" aria-label="资产统计">
             <span><b>{total}</b> 仓库</span>
@@ -385,8 +372,8 @@ export default function AssetsPage() {
             <button type="button" className="ghost" disabled={safePage >= pages - 1} onClick={() => setPage(pages - 1)}>末页</button>
           </div>
         </nav>
-      </section> : null}
-      {kind === "harbor" && surveyOpen ? (
+      </section>
+      {surveyOpen ? (
         <SurveyDialog
           onClose={() => setSurveyOpen(false)}
           onImported={() => setRefreshTick((value) => value + 1)}

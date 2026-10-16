@@ -1,6 +1,8 @@
 package fixtest
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -47,6 +49,8 @@ func (n *Nexus) handler() http.Handler {
 		switch {
 		case r.URL.Path == "/service/rest/v1/status":
 			writeJSON(w, map[string]string{"status": "ok"})
+		case r.URL.Path == "/service/extdirect" && r.Method == http.MethodPost:
+			n.references(w, r)
 		case r.URL.Path == "/service/rest/v1/repositories":
 			writeJSON(w, []map[string]string{{
 				"name":   NexusRepo,
@@ -68,6 +72,64 @@ func (n *Nexus) handler() http.Handler {
 			http.NotFound(w, r)
 		}
 	})
+}
+
+func (n *Nexus) references(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Data []struct {
+			Start int `json:"start"`
+			Limit int `json:"limit"`
+		} `json:"data"`
+	}
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	_ = json.Unmarshal(raw, &req)
+	all := []map[string]any{
+		reference(NexusRepo, "hosted", "helm", n.URL+"/repository/"+NexusRepo+"/", true, ""),
+		reference("quay-proxy", "proxy", "docker", n.URL+"/repository/quay-proxy/", true, "Remote Available"),
+	}
+	start, limit := 0, len(all)
+	if len(req.Data) > 0 {
+		start = req.Data[0].Start
+		if req.Data[0].Limit > 0 {
+			limit = req.Data[0].Limit
+		}
+	}
+	if start < 0 || start > len(all) {
+		start = len(all)
+	}
+	end := start + limit
+	if end > len(all) {
+		end = len(all)
+	}
+	writeJSON(w, map[string]any{
+		"tid":    1,
+		"action": "coreui_Repository",
+		"method": "readReferences",
+		"result": map[string]any{"success": true, "data": all[start:end]},
+		"type":   "rpc",
+	})
+}
+
+func reference(name, kind, format, rawURL string, online bool, description string) map[string]any {
+	var desc any
+	if description != "" {
+		desc = description
+	}
+	return map[string]any{
+		"type":          kind,
+		"format":        format,
+		"versionPolicy": nil,
+		"url":           rawURL,
+		"status": map[string]any{
+			"repositoryName": name,
+			"online":         online,
+			"description":    desc,
+			"reason":         nil,
+		},
+		"sortOrder": 0,
+		"id":        name,
+		"name":      name,
+	}
 }
 
 func (n *Nexus) components(w http.ResponseWriter, r *http.Request) {

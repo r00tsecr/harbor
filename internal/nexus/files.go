@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ErrNotFound means the download directory has no file for that id.
@@ -154,6 +156,91 @@ func (f *Files) Open(id string) (*os.File, Record, error) {
 		return nil, Record{}, err
 	}
 	return fh, rec, nil
+}
+
+// Stored is one finished download in the Nexus artifact library.
+type Stored struct {
+	ID          string `json:"id"`
+	Origin      string `json:"origin"`
+	Repository  string `json:"repository"`
+	Path        string `json:"path"`
+	Filename    string `json:"filename"`
+	Bytes       int64  `json:"bytes"`
+	ContentType string `json:"content_type,omitempty"`
+	Modified    string `json:"modified,omitempty"`
+}
+
+// List returns finished downloads, ordered by repository and path.
+func (f *Files) List() []Stored {
+	if f == nil {
+		return []Stored{}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		return []Stored{}
+	}
+	out := []Stored{}
+	for _, entry := range entries {
+		if !entry.IsDir() || !validID(entry.Name()) {
+			continue
+		}
+		rec, modified, ok := f.load(entry.Name())
+		if !ok {
+			continue
+		}
+		out = append(out, Stored{
+			ID:          rec.ID,
+			Origin:      rec.Origin,
+			Repository:  rec.Repository,
+			Path:        rec.Path,
+			Filename:    rec.Filename,
+			Bytes:       rec.Bytes,
+			ContentType: rec.Summary.ContentType,
+			Modified:    modified.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Repository != out[j].Repository {
+			return out[i].Repository < out[j].Repository
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out
+}
+
+// Delete removes one finished download.
+func (f *Files) Delete(id string) error {
+	if f == nil || !validID(id) {
+		return ErrNotFound
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dir := filepath.Join(f.dir, id)
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
+		return ErrNotFound
+	}
+	return os.RemoveAll(dir)
+}
+
+func (f *Files) load(id string) (Record, time.Time, bool) {
+	meta, err := os.ReadFile(filepath.Join(f.dir, id, "meta.json"))
+	if err != nil {
+		return Record{}, time.Time{}, false
+	}
+	var rec Record
+	if err := json.Unmarshal(meta, &rec); err != nil || rec.ID == "" {
+		return Record{}, time.Time{}, false
+	}
+	info, err := os.Stat(filepath.Join(f.dir, id, "file"))
+	if err != nil {
+		return Record{}, time.Time{}, false
+	}
+	if rec.Bytes == 0 {
+		rec.Bytes = info.Size()
+	}
+	return rec, info.ModTime(), true
 }
 
 func validID(id string) bool {

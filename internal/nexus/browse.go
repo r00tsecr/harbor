@@ -1,13 +1,15 @@
-// Package nexus reads one Sonatype Nexus Repository Manager as one project.
-// The project is that instance's browse of assets and components.
-// Applications stay in the detail tree, with the browse Summary and asset path.
+// Package nexus reads repositories from a Sonatype Nexus Repository Manager.
+// Each repository URL is one asset. The detail tree lists that repository's components and assets.
 package nexus
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 
 	"harbor-asset/internal/model"
@@ -33,20 +35,52 @@ type Summary struct {
 
 // Node is one entry in an application's tree.
 // Path is empty on a repository root. Summary is present on every node.
+// Reference is set on a repository root when the instance returned one.
 type Node struct {
-	Name     string  `json:"name"`
-	Path     string  `json:"path"`
-	Summary  Summary `json:"summary"`
-	Asset    bool    `json:"asset,omitempty"`
-	Children []Node  `json:"children,omitempty"`
+	Name      string      `json:"name"`
+	Path      string      `json:"path"`
+	Summary   Summary     `json:"summary"`
+	Asset     bool        `json:"asset,omitempty"`
+	Reference *Repository `json:"reference,omitempty"`
+	Children  []Node      `json:"children,omitempty"`
 }
 
-// Project is one Nexus origin. It is not a Harbor repository row.
+// Repository is one repository reference from the instance.
+type Repository struct {
+	Name          string `json:"name"`
+	Type          string `json:"type,omitempty"`
+	Format        string `json:"format,omitempty"`
+	VersionPolicy string `json:"version_policy,omitempty"`
+	URL           string `json:"url,omitempty"`
+	Online        *bool  `json:"online,omitempty"`
+	Description   string `json:"description,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// Project is a Nexus origin waiting to be read. It is not a row in the asset table.
 type Project struct {
 	ID      string   `json:"id"`
 	Origin  string   `json:"origin"`
 	Company string   `json:"company"`
 	Domains []string `json:"domains"`
+	Tries   int      `json:"tries"`
+}
+
+// Asset is one repository in the asset table.
+// ID is derived from the repository URL, so one address is one row.
+type Asset struct {
+	ID            string   `json:"id"`
+	URL           string   `json:"url"`
+	Origin        string   `json:"origin"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type,omitempty"`
+	Format        string   `json:"format,omitempty"`
+	VersionPolicy string   `json:"version_policy,omitempty"`
+	Online        *bool    `json:"online,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	Company       string   `json:"company,omitempty"`
+	Domains       []string `json:"domains,omitempty"`
 }
 
 // Browse is a decoded Nexus browse address.
@@ -96,6 +130,84 @@ func NewProject(origin, company string, domains []string) (Project, error) {
 		Company: strings.TrimSpace(company),
 		Domains: model.DomainList(domains),
 	}, nil
+}
+
+// NewAsset builds the asset row for one repository.
+// The id is the canonical repository URL, with or without a trailing slash.
+func NewAsset(origin, company string, domains []string, repo Repository) (Asset, error) {
+	origin, err := NormalizeOrigin(origin)
+	if err != nil {
+		return Asset{}, err
+	}
+	raw := strings.TrimSpace(repo.URL)
+	if raw == "" {
+		name := strings.Trim(strings.TrimSpace(repo.Name), "/")
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+			return Asset{}, fmt.Errorf("仓库地址无效")
+		}
+		raw = origin + "/repository/" + url.PathEscape(name)
+	}
+	canonical, err := canonicalRepositoryURL(raw)
+	if err != nil {
+		return Asset{}, err
+	}
+	name := strings.Trim(strings.TrimSpace(repo.Name), "/")
+	if name == "" || name == "." || name == ".." {
+		name = path.Base(canonical)
+	}
+	if domains == nil {
+		domains = []string{}
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return Asset{
+		ID:            hex.EncodeToString(sum[:16]),
+		URL:           canonical,
+		Origin:        origin,
+		Name:          name,
+		Type:          strings.TrimSpace(repo.Type),
+		Format:        strings.TrimSpace(repo.Format),
+		VersionPolicy: strings.TrimSpace(repo.VersionPolicy),
+		Online:        repo.Online,
+		Description:   strings.TrimSpace(repo.Description),
+		Reason:        strings.TrimSpace(repo.Reason),
+		Company:       strings.TrimSpace(company),
+		Domains:       model.DomainList(domains),
+	}, nil
+}
+
+func canonicalRepositoryURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return "", fmt.Errorf("仓库地址无效")
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	if u.Path == "" || u.Path == "/" {
+		return "", fmt.Errorf("仓库地址无效")
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("仓库地址无效")
+		}
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String(), nil
+}
+
+// Discard reports that this origin has no repository list to store.
+func Discard(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, ErrAccessDenied) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	switch err.Error() {
+	case "域名不存在", "端口拒绝", "网络不可达", "连接超时", "不是 HTTPS 服务", "证书名称和地址不一致", "路径无效", "Nexus 地址无效", "Nexus 地址为空":
+		return true
+	default:
+		return false
+	}
 }
 
 // DecodeBrowse reads a Nexus browse address.
