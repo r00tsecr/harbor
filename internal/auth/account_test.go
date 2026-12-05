@@ -9,14 +9,14 @@ import (
 
 func TestEnsureAccountPersistsPassword(t *testing.T) {
 	st := openAuthStore(t)
-	user, pass, err := EnsureAccount(st, "admin")
+	user, pass, err := EnsureAccount(st, "admin", "initial-password-8")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user != "admin" || len(pass) != 20 {
-		t.Fatalf("initialized account = %s / %d", user, len(pass))
+	if user != "admin" || pass != "initial-password-8" {
+		t.Fatalf("initialized account = %s / %s", user, pass)
 	}
-	againUser, againPass, err := EnsureAccount(st, "other")
+	againUser, againPass, err := EnsureAccount(st, "other", "different-password-9")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestEnsureAccountPersistsPassword(t *testing.T) {
 	if err := kept.SetSetting("auth_password", "already-set-password"); err != nil {
 		t.Fatal(err)
 	}
-	gotUser, gotPass, err := EnsureAccount(kept, "admin")
+	gotUser, gotPass, err := EnsureAccount(kept, "admin", "unused-password-0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestEnsureAccountFillsEmptyUsername(t *testing.T) {
 	if err := st.SetSetting("auth_password", "kept-password"); err != nil {
 		t.Fatal(err)
 	}
-	user, pass, err := EnsureAccount(st, "mapper")
+	user, pass, err := EnsureAccount(st, "mapper", "unused-password-0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +58,23 @@ func TestEnsureAccountFillsEmptyUsername(t *testing.T) {
 	}
 	if all["auth_user"] != "mapper" || all["auth_password"] != "kept-password" {
 		t.Fatalf("stored account = %#v", all)
+	}
+}
+
+func TestEnsureAccountRequiresInitialPassword(t *testing.T) {
+	st := openAuthStore(t)
+	if _, _, err := EnsureAccount(st, "admin", ""); err == nil {
+		t.Fatal("first startup accepted an empty AUTH_PASSWORD")
+	}
+	if _, _, err := EnsureAccount(st, "admin", "short"); err == nil {
+		t.Fatal("first startup accepted a short AUTH_PASSWORD")
+	}
+	all, err := st.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all["auth_password"] != "" {
+		t.Fatal("invalid AUTH_PASSWORD was persisted")
 	}
 }
 

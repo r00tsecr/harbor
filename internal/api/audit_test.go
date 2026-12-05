@@ -73,17 +73,17 @@ func TestLoginLockAndAudit(t *testing.T) {
 	if err := json.Unmarshal([]byte(rows), &failed); err != nil || len(failed.Items) == 0 {
 		t.Fatal("missing failed login audit")
 	}
-	withSecret := 0
+	leaked := 0
 	for _, item := range failed.Items {
-		if item.Action != "登录" || item.OK || !strings.HasPrefix(item.Detail, "尝试密码 ") {
-			t.Fatal("failed login audit missing the attempted password")
+		if item.Action != "登录" || item.OK {
+			t.Fatal("failed login audit missing")
 		}
-		if strings.Contains(item.Detail, secret) {
-			withSecret++
+		if strings.Contains(item.Detail, secret) || strings.Contains(item.Detail, "尝试密码") {
+			leaked++
 		}
 	}
-	if withSecret != 5 {
-		t.Fatalf("password recorded on %d failed attempts", withSecret)
+	if leaked != 0 {
+		t.Fatalf("password found in %d failed login audit entries", leaked)
 	}
 
 	call(t, client, http.MethodPost, srv.URL+"/api/locks", token, []byte(`{"ip":"198.51.100.8"}`), http.StatusOK)
@@ -122,7 +122,7 @@ func TestLoginLockAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range all.Items {
-		if item.Action == "登录" && item.OK && strings.Contains(item.Detail, "尝试密码") {
+		if item.Action == "登录" && strings.Contains(item.Detail, "尝试密码") {
 			t.Fatal("successful login stored the password")
 		}
 	}

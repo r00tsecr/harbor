@@ -246,10 +246,6 @@ func (a *auditRecorder) Write(p []byte) (int, error) {
 	return a.ResponseWriter.Write(p)
 }
 
-func loginFailureDetail(msg, password string) string {
-	return "尝试密码 " + password + "；" + msg
-}
-
 func clientIP(r *http.Request) string {
 	peer := parseClientIP(remoteHost(r.RemoteAddr))
 	if peer != "" && !net.ParseIP(peer).IsLoopback() {

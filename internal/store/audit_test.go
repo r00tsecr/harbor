@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,6 +85,7 @@ func TestAuditLogHidesNothingButTrims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := st.AddAudit("admin", "203.0.113.10", "登录", "admin", "用户名或密码错误", false); err != nil {
 		t.Fatal(err)
 	}
@@ -101,5 +103,45 @@ func TestAuditLogHidesNothingButTrims(t *testing.T) {
 	all, total, err := st.ListAudit("", "", 20, 0)
 	if err != nil || total != 3 || all[0].Action != "采集" || len([]rune(all[0].Target)) != 180 {
 		t.Fatalf("all total=%d %#v %v", total, all, err)
+	}
+}
+
+func TestOpenScrubsLegacyLoginPasswords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE audit_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			at TEXT NOT NULL,
+			username TEXT NOT NULL DEFAULT '',
+			ip TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			target TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL DEFAULT '',
+			ok INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO audit_logs (at, action, detail)
+		VALUES ('2026-12-05 00:00:00', '登录', '尝试密码 legacy-secret-42；用户名或密码错误');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, total, err := st.ListAudit("", "", 10, 0)
+	if err != nil || total != 1 || len(items) != 1 {
+		t.Fatalf("audit total=%d %#v %v", total, items, err)
+	}
+	if strings.Contains(items[0].Detail, "legacy-secret-42") || items[0].Detail != "登录失败（旧记录已脱敏）" {
+		t.Fatalf("legacy login detail was not scrubbed: %q", items[0].Detail)
 	}
 }

@@ -170,6 +170,13 @@ func (s *Store) configure() error {
 	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return err
 	}
+	if _, err := s.db.Exec(`
+		UPDATE audit_logs
+		SET detail = '登录失败（旧记录已脱敏）'
+		WHERE action = '登录' AND detail LIKE '尝试密码 %'
+	`); err != nil {
+		return err
+	}
 	return s.backfillSyncLogs()
 }
 
