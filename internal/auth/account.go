@@ -1,6 +1,10 @@
 package auth
 
-import "strings"
+import (
+	"errors"
+	"strings"
+	"unicode/utf8"
+)
 
 const (
 	userSetting = "auth_user"
@@ -14,9 +18,9 @@ type SettingStore interface {
 }
 
 // EnsureAccount returns the operator account stored in SQLite.
-// The first start saves the default username and a generated password.
-// A later start returns that pair unchanged.
-func EnsureAccount(st SettingStore, defaultUser string) (string, string, error) {
+// The first start saves the default username and supplied password.
+// A later start returns the stored pair unchanged.
+func EnsureAccount(st SettingStore, defaultUser, initialPassword string) (string, string, error) {
 	all, err := st.Settings()
 	if err != nil {
 		return "", "", err
@@ -35,10 +39,13 @@ func EnsureAccount(st SettingStore, defaultUser string) (string, string, error) 
 	if user == "" {
 		user = fallbackUser(defaultUser)
 	}
-	pass, err = RandomPassword(20)
-	if err != nil {
-		return "", "", err
+	if initialPassword == "" {
+		return "", "", errors.New("AUTH_PASSWORD is required on first startup")
 	}
+	if utf8.RuneCountInString(initialPassword) < 8 {
+		return "", "", errors.New("AUTH_PASSWORD must be at least 8 characters")
+	}
+	pass = initialPassword
 	if err := st.SetSetting(userSetting, user); err != nil {
 		return "", "", err
 	}

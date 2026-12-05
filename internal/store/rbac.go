@@ -68,7 +68,7 @@ type queryer interface {
 }
 
 // EnsureAccess stores the built-in roles and the startup administrator.
-// The username and password are the account printed at process start.
+// The username and password are the account configured at startup.
 // adminPerms and readPerms are the permission ids for those two roles.
 func (s *Store) EnsureAccess(user, pass string, adminPerms, readPerms []string) error {
 	user = strings.TrimSpace(user)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -30,7 +29,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
-	user, pass, err := auth.EnsureAccount(st, env("AUTH_USER", "admin"))
+	user, pass, err := auth.EnsureAccount(st, env("AUTH_USER", "admin"), os.Getenv("AUTH_PASSWORD"))
 	if err != nil {
 		log.Fatalf("account: %v", err)
 	}
@@ -58,10 +57,7 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	fmt.Printf("登录账号 %s\n", user)
-	fmt.Printf("登录密码 %s\n", pass)
 	log.Printf("登录账号 %s", user)
-	log.Printf("登录密码 %s", pass)
 	log.Printf("数据文件 %s", dataFile)
 	log.Printf("制品目录 %s", images.Dir())
 	log.Printf("Nexus 目录 %s", nexusFiles.Dir())

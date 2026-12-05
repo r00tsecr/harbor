@@ -323,7 +323,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil && ip != "" {
 		if lock, active := s.store.ActiveLoginLock(ip, now); active {
 			msg := lockMessage(lock, now)
-			s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, loginFailureDetail(msg, body.Password), false)
+			s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, msg, false)
 			writeErr(w, http.StatusTooManyRequests, msg)
 			return
 		}
@@ -331,7 +331,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	token, err := s.auth.Login(body.Username, body.Password)
 	if err != nil {
 		if !errors.Is(err, auth.ErrInvalid) {
-			s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, loginFailureDetail("登录失败", body.Password), false)
+			s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, "登录失败", false)
 			writeErr(w, http.StatusBadGateway, "登录失败")
 			return
 		}
@@ -344,7 +344,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 				code = http.StatusTooManyRequests
 			}
 		}
-		s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, loginFailureDetail(msg, body.Password), false)
+		s.writeAuditAs(r, strings.TrimSpace(body.Username), "登录", body.Username, msg, false)
 		writeErr(w, code, msg)
 		return
 	}
